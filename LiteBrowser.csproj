@@ -17,14 +17,21 @@
     <!-- Controls are built in code, never in the designer -->
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
     <!-- Bumped automatically by publish-update.ps1 -->
-    <Version>1.1.9</Version>
+    <Version>1.1.10</Version>
     <!-- Where the in-app updater looks for update.json (a folder or an http(s) URL). Can be changed in Settings.
          Default: the newest GitHub release. Build with -p:UpdateFeed=<folder> to test updates locally. -->
     <UpdateFeed Condition="'$(UpdateFeed)' == ''">https://github.com/gangnumstyle/White-Tide/releases/latest/download/update.json</UpdateFeed>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <!-- Web3Forms access key for Support messages (emails them to the owner). Public by design: it can only
+         send messages to that one inbox. Empty = the Support form explains it isn't set up. -->
+    <SupportKey Condition="'$(SupportKey)' == ''">dc1f5402-984a-4fd5-bad6-f6e38523971b</SupportKey>
+  </PropertyGroup>
+
   <ItemGroup>
     <AssemblyMetadata Include="UpdateFeed" Value="$(UpdateFeed)" />
+    <AssemblyMetadata Include="SupportKey" Value="$(SupportKey)" />
   </ItemGroup>
 
   <ItemGroup>

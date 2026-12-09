@@ -578,6 +578,7 @@ public sealed class MainForm : Form, ITabHost
         version = Updater.CurrentVersion,
         settings = S,
         defaultUpdateFeed = Updater.DefaultFeed,
+        support = new { key = SupportKey, windows = WindowsVersionText },
         favorites = _store.Favorites,
         bookmarks = _store.Bookmarks,
         history = _store.History.Take(400),
@@ -590,6 +591,21 @@ public sealed class MainForm : Form, ITabHost
             notes = _pendingUpdate?.Notes
         }
     }, CamelJson);
+
+    /// <summary>Web3Forms key baked in at build time (SupportKey in the .csproj); empty if Support isn't set up.</summary>
+    private static string SupportKey =>
+        typeof(MainForm).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "SupportKey")?.Value ?? "";
+
+    private static string WindowsVersionText
+    {
+        get
+        {
+            var v = System.Environment.OSVersion.Version;
+            var name = v.Major == 10 ? (v.Build >= 22000 ? "11" : "10") : v.ToString();
+            return $"Windows {name} (build {v.Build}), {(System.Environment.Is64BitOperatingSystem ? "64" : "32")}-bit";
+        }
+    }
 
     private void BroadcastState()
     {

@@ -247,6 +247,16 @@
   .note { font-size: 13px; color: var(--muted); line-height: 1.55; margin: 6px 12px 14px; }
   .err { color: var(--danger); margin: 6px 12px; font-size: 13px; }
 
+  /* support */
+  .supform { display: grid; gap: 16px; margin: 4px 14px 14px; max-width: 680px; }
+  .supform label { display: grid; gap: 7px; font-size: 13.5px; color: var(--muted); }
+  .supform .field { min-width: 0; width: 100%; color: var(--fg); font: inherit; font-size: 14.5px; }
+  .supform textarea.field { height: auto; min-height: 150px; padding: 10px 12px; resize: vertical; line-height: 1.5; }
+  .supform label.chk { display: flex; align-items: center; gap: 8px; }
+  .supform label.chk input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .supacts { display: flex; align-items: center; gap: 14px; justify-content: flex-end; }
+  #supStatus { flex: 1; font-size: 13.5px; }
+
   /* settings */
   .sect { margin: 8px 6px 18px; padding: 6px 8px 10px; border-bottom: 1px solid var(--line); }
   .sect:last-child { border-bottom: 0; }
@@ -482,6 +492,24 @@
       </div>
     </section>
 
+    <section class="panel-wrap" id="page-support">
+      <div class="panel">
+        <div class="phead"><h2>Support</h2></div>
+        <div class="pbody">
+          <p class="note">Found a bug or need a hand? Tell us what happened and we'll reply by email.</p>
+          <form class="supform" id="supForm" novalidate>
+            <label>Your name<input class="field" id="supName" maxlength="100" autocomplete="name"></label>
+            <label>Email (so we can reply)<input class="field" id="supEmail" type="email" maxlength="200" autocomplete="email"></label>
+            <label>What's going on?<textarea class="field" id="supMsg" maxlength="5000"
+              placeholder="What were you doing, what happened, and what did you expect to happen?"></textarea></label>
+            <input type="checkbox" id="supBot" tabindex="-1" autocomplete="off" style="display:none">
+            <label class="chk"><input type="checkbox" id="supInfo" checked> Include <span id="supInfoText">version info</span></label>
+            <div class="supacts"><span id="supStatus"></span><button class="btn primary" type="submit" id="supSend">Send</button></div>
+          </form>
+        </div>
+      </div>
+    </section>
+
     <section class="panel-wrap" id="page-settings">
       <div class="panel">
         <div class="phead"><h2>Settings</h2></div>
@@ -566,7 +594,7 @@
     <img src="assets/wave.png" alt="">
     <span class="brand">WHITE TIDE</span><span id="ver"></span>
     <span class="sep"></span><span class="tag">Fast. Private. Yours.</span>
-    <div class="links"><a data-go="settings/privacy">Privacy</a><span class="sep"></span><a data-go="settings/updates">Updates</a><span class="sep"></span><a data-go="settings/about">Support</a></div>
+    <div class="links"><a data-go="settings/privacy">Privacy</a><span class="sep"></span><a data-go="settings/updates">Updates</a><span class="sep"></span><a data-go="support">Support</a></div>
   </footer>
 </div>
 
@@ -648,7 +676,7 @@
   const empty = (big, small, extra) => el('div', { class: 'empty' }, el('div', { class: 'big' }, big), small, extra);
 
   // ---------- pages ----------
-  const pages = ['home', 'bookmarks', 'history', 'downloads', 'extensions', 'settings'];
+  const pages = ['home', 'bookmarks', 'history', 'downloads', 'extensions', 'settings', 'support'];
   let currentPage = 'home';
   // The long lists (thousands of history rows) are only built for the page on screen, so a new tab opens instantly.
   function renderPage(name) {
@@ -668,6 +696,7 @@
     if (name === 'settings' && !importAsked) { importAsked = true; send({ type: 'getImportSources' }); }
     if (name === 'settings') send({ type: 'getPasswords' });
     if (name === 'home') setTimeout(() => $('q').focus(), 0);
+    if (name === 'support') setTimeout(() => $(($('supName').value ? 'supMsg' : 'supName')).focus(), 0);
     if (name === 'settings' && sub) { const t = $('set-' + sub); if (t) t.scrollIntoView({ block: 'start' }); }
   }
   document.querySelectorAll('.nav').forEach(b => b.addEventListener('click', () => {
@@ -924,9 +953,50 @@
   const importLink = () => el('div', { style: 'margin-top:14px' },
     el('button', { class: 'btn', onclick: () => { location.hash = 'settings/import'; } }, 'Import from another browser'));
 
+  // ---------- support ----------
+  // Sent straight from this page to Web3Forms, which emails it to White Tide's developer.
+  let supSending = false, supShown = '';
+  const supInfo = () => `White Tide ${state.version || '?'} on ${(state.support && state.support.windows) || 'Windows'}`;
+  function supStatus(text, ok) { supShown = text; $('supStatus').textContent = text; $('supStatus').style.color = ok ? '#9fe3bd' : '#ffb3ab'; }
+  function renderSupport() {
+    $('supInfoText').textContent = supInfo();
+    const ready = !!(state.support && state.support.key);
+    $('supSend').disabled = supSending || !ready;
+    if (!ready && !supShown) supStatus('Support messages aren\'t set up in this version yet.', false);
+    if (ready && supShown === 'Support messages aren\'t set up in this version yet.') supStatus('', true);
+  }
+  $('supForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (supSending || !(state.support && state.support.key)) return;
+    const name = $('supName').value.trim(), email = $('supEmail').value.trim(), msg = $('supMsg').value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { supStatus('Enter your email address so we can reply.', false); $('supEmail').focus(); return; }
+    if (msg.length < 10) { supStatus('Tell us a little more about the problem.', false); $('supMsg').focus(); return; }
+    supSending = true; renderSupport(); supStatus('Sending…', true);
+    const body = {
+      access_key: state.support.key,
+      subject: 'White Tide support: ' + (name || email),
+      from_name: 'White Tide support form',
+      name: name || '(not given)',
+      email,
+      message: msg + ($('supInfo').checked ? '\n\n---\n' + supInfo() : ''),
+      botcheck: $('supBot').checked,
+    };
+    try {
+      const r = await fetch('https://api.web3forms.com/submit', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.success) { $('supMsg').value = ''; supStatus(`Sent. Thanks! We'll reply to ${email}.`, true); }
+      else supStatus('Couldn\'t send it: ' + String(j.message || ('error ' + r.status)).replace(/\.+$/, '') + '. Please try again.', false);
+    } catch {
+      supStatus('Couldn\'t reach the support service. Check your internet connection and try again.', false);
+    }
+    supSending = false; renderSupport();
+  });
+
   function renderAll() {
     $('ver').textContent = state.version ? 'v' + state.version : '';
-    renderTiles(); renderSettings(); renderPage(currentPage);
+    renderTiles(); renderSettings(); renderSupport(); renderPage(currentPage);
   }
 
   // ---------- scene details ----------
