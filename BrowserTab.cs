@@ -102,11 +102,21 @@ public sealed class BrowserTab : IDisposable
             // like every other browser (pages that don't set a background expect white).
             try { webView.DefaultBackgroundColor = IsHomeUrl(e.Uri) ? Theme.Field : Color.White; } catch { }
             IsLoading = true;
+            Trace($"nav start {e.Uri}");
             _host.TabChanged(this);
+        };
+
+        core.DOMContentLoaded += (_, _) =>
+        {
+            Trace($"dom ready {Url}");
+            // White Tide's own start page is ready as soon as it's built; site icons on it
+            // still downloading shouldn't keep the tab spinning.
+            if (IsLoading && IsHome) { IsLoading = false; _host.TabChanged(this); }
         };
 
         core.NavigationCompleted += (_, e) =>
         {
+            Trace($"nav done {Url} ok={e.IsSuccess}");
             IsLoading = false;
             _host.TabChanged(this);
             if (e.IsSuccess) _host.TabNavigated(this);
@@ -442,11 +452,11 @@ public sealed class BrowserTab : IDisposable
         catch (Exception ex) { Trace($"freeze failed {Url}: {ex.InnerException?.Message ?? ex.Message}"); }
     }
 
-    private static void Trace(string msg)
+    internal static void Trace(string msg)
     {
         var dir = Environment.GetEnvironmentVariable("WHITETIDE_TRACE");
         if (string.IsNullOrEmpty(dir)) return;
-        try { File.AppendAllText(Path.Combine(dir, "whitetide-trace.log"), $"{DateTime.Now:HH:mm:ss} {msg}" + Environment.NewLine); } catch { }
+        try { File.AppendAllText(Path.Combine(dir, "whitetide-trace.log"), $"{DateTime.Now:HH:mm:ss.fff} {msg}" + Environment.NewLine); } catch { }
     }
 
     public void Navigate(string input, string searchTemplate)

@@ -630,7 +630,7 @@
   const originOf = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; } };
   function favImg(url, cls) {
     const o = originOf(url);
-    const img = el('img', { class: cls, alt: '', src: o ? o + '/favicon.ico' : 'assets/wave.png' });
+    const img = el('img', { class: cls, alt: '', loading: 'lazy', decoding: 'async', src: o ? o + '/favicon.ico' : 'assets/wave.png' });
     img.onerror = () => { img.onerror = null; img.src = 'assets/wave.png'; };
     return img;
   }
@@ -649,9 +649,17 @@
 
   // ---------- pages ----------
   const pages = ['home', 'bookmarks', 'history', 'downloads', 'extensions', 'settings'];
+  let currentPage = 'home';
+  // The long lists (thousands of history rows) are only built for the page on screen, so a new tab opens instantly.
+  function renderPage(name) {
+    if (name === 'bookmarks') renderBookmarks();
+    else if (name === 'history') renderHistory();
+    else if (name === 'downloads') renderDownloads();
+  }
   function route() {
     const [page, sub] = (location.hash.slice(1) || 'home').split('/');
     const name = pages.includes(page) ? page : 'home';
+    if (name !== currentPage) { currentPage = name; renderPage(name); }
     for (const p of pages) $('page-' + p).style.display = p === name ? (p === 'home' ? 'flex' : 'block') : 'none';
     document.querySelectorAll('.nav').forEach(b => b.classList.toggle('active', b.dataset.page === name));
     $('clock').style.display = name === 'home' ? '' : 'none';
@@ -918,7 +926,7 @@
 
   function renderAll() {
     $('ver').textContent = state.version ? 'v' + state.version : '';
-    renderTiles(); renderBookmarks(); renderHistory(); renderDownloads(); renderSettings();
+    renderTiles(); renderSettings(); renderPage(currentPage);
   }
 
   // ---------- scene details ----------
