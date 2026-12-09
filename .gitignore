@@ -1,0 +1,16 @@
+# build output
+bin/
+obj/
+publish/
+publish-sc/
+installer/
+updates/
+
+# downloaded by publish-update.ps1 when building the installer
+MicrosoftEdgeWebView2Setup.exe
+
+# local only
+*.user
+.vs/
+start.old.html
+theme-concept.png

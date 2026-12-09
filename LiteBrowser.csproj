@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>WhiteTide</AssemblyName>
+    <RootNamespace>LiteBrowser</RootNamespace>
+    <Product>White Tide</Product>
+    <AssemblyTitle>White Tide</AssemblyTitle>
+    <ApplicationIcon>whitetide.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- Controls are built in code, never in the designer -->
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
+    <!-- Bumped automatically by publish-update.ps1 -->
+    <Version>1.1.7</Version>
+    <!-- Where the in-app updater looks for update.json (a folder or an http(s) URL). Can be changed in Settings.
+         Default: the newest GitHub release. Build with -p:UpdateFeed=<folder> to test updates locally. -->
+    <UpdateFeed Condition="'$(UpdateFeed)' == ''">https://github.com/gangnumstyle/White-Tide/releases/latest/download/update.json</UpdateFeed>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="UpdateFeed" Value="$(UpdateFeed)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Start page and its assets, served to tabs as https://home.whitetide/ -->
+    <Content Include="web\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <Content Include="whitetide.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <Compile Remove="bin\**;obj\**;publish\**;publish-sc\**;updates\**;installer\**" />
+    <None Remove="bin\**;obj\**;publish\**;publish-sc\**;updates\**;installer\**" />
+  </ItemGroup>
+
+  <!-- The WebView2 package ships both WinForms and WPF DLLs; exclude WPF to avoid WindowsBase conflicts. -->
+  <Target Name="RemoveWebView2Wpf" AfterTargets="ResolvePackageDependenciesForBuild">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(FileName)' == 'Microsoft.Web.WebView2.Wpf'" />
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" Condition="'%(FileName)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+
+</Project>

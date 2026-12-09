@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New Tab</title>
+<link rel="icon" href="assets/wave.png">
+<style>
+  :root {
+    --fg: #e9f1fa;
+    --muted: #93a7bf;
+    --dim: #6d819a;
+    --line: rgba(140, 170, 210, 0.16);
+    --line2: rgba(150, 185, 230, 0.28);
+    --glass: rgba(9, 17, 29, 0.66);
+    --glass2: rgba(14, 25, 41, 0.78);
+    --side: rgba(6, 11, 19, 0.86);
+    --accent: #5cb2ff;
+    --accent2: #9fd2ff;
+    --danger: #ff8a80;
+    --head: "Bahnschrift", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color: var(--fg);
+    background: #050b14;
+    overflow: hidden;
+    user-select: none;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  a { color: inherit; text-decoration: none; }
+  input, textarea { user-select: text; }
+
+  /* ---------- scene ---------- */
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; }
+  .vignette {
+    position: fixed; inset: 0; z-index: 1; pointer-events: none;
+    background:
+      radial-gradient(ellipse 70% 60% at 55% 42%, transparent 40%, rgba(2,6,12,0.55) 100%),
+      linear-gradient(180deg, rgba(3,8,15,0.25), transparent 30%, transparent 70%, rgba(3,8,15,0.55));
+  }
+  /* The scene is deliberately still: animating a full-screen SVG under blurred glass panels
+     repaints the whole page every frame (about a quarter of a CPU core while the start page is open). */
+  .glint { opacity: .55; }
+
+  /* ---------- layout ---------- */
+  .app {
+    position: relative; z-index: 2; height: 100%;
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    grid-template-rows: 1fr 52px;
+  }
+  .sidebar {
+    grid-row: 1; grid-column: 1;
+    background: var(--side);
+    border-right: 1px solid var(--line);
+    padding: 26px 0 16px;
+    display: flex; flex-direction: column; gap: 4px;
+    backdrop-filter: blur(6px);
+  }
+  .nav {
+    position: relative;
+    display: flex; align-items: center; gap: 12px;
+    margin: 0 8px; padding: 11px 12px;
+    border: 0; border-radius: 10px;
+    background: transparent; color: #cbd8e6;
+    font-size: 13.5px; text-align: left; cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .nav svg { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .nav:hover { background: rgba(120, 160, 210, 0.10); color: #fff; }
+  .nav.active { background: linear-gradient(90deg, rgba(92,178,255,0.20), rgba(92,178,255,0.06)); color: #fff; }
+  .nav.active::before {
+    content: ""; position: absolute; left: -8px; top: 9px; bottom: 9px; width: 3px;
+    border-radius: 0 3px 3px 0; background: var(--accent); box-shadow: 0 0 10px var(--accent);
+  }
+  .main { grid-row: 1; grid-column: 2; position: relative; overflow: hidden; }
+
+  .footer {
+    grid-row: 2; grid-column: 1 / span 2;
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 22px;
+    background: rgba(5, 10, 17, 0.88);
+    border-top: 1px solid var(--line);
+    font-size: 12.5px; color: var(--muted);
+  }
+  .footer img { height: 22px; }
+  .footer .brand { font-family: var(--head); letter-spacing: .14em; color: var(--fg); font-size: 13px; }
+  .footer .sep { width: 1px; height: 16px; background: var(--line2); }
+  .footer .links { margin-left: auto; display: flex; gap: 14px; align-items: center; }
+  .footer .links a { color: var(--muted); cursor: pointer; }
+  .footer .links a:hover { color: var(--fg); }
+
+  /* ---------- clock widget ---------- */
+  .clock {
+    position: absolute; top: 22px; right: 26px; z-index: 3;
+    text-align: right; padding: 12px 16px; border-radius: 14px;
+    background: rgba(8, 15, 26, 0.35); backdrop-filter: blur(4px);
+  }
+  .clock .t { font-family: var(--head); font-size: 30px; font-weight: 300; letter-spacing: .02em; }
+  .clock .d { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+
+  /* ---------- home ---------- */
+  .home {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 20px 30px 60px;
+  }
+  .hero-art {
+    width: min(470px, 62vw); aspect-ratio: 900 / 448;
+    background: url("assets/hero.jpg") center/contain no-repeat;
+    mix-blend-mode: screen;
+    -webkit-mask-image: radial-gradient(ellipse 50% 50% at 50% 52%, #000 55%, transparent 100%);
+            mask-image: radial-gradient(ellipse 50% 50% at 50% 52%, #000 55%, transparent 100%);
+    margin-bottom: -38px;
+    pointer-events: none;
+  }
+  .wordmark {
+    font-family: var(--head); font-weight: 600;
+    font-size: clamp(40px, 5.4vw, 70px); letter-spacing: .16em; margin-right: -.16em;
+    line-height: 1;
+    background: linear-gradient(180deg, #ffffff 0%, #dfe9f5 45%, #9fb4cc 60%, #e9f1fa 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 4px 18px rgba(0,0,0,.55)) drop-shadow(0 0 24px rgba(120,180,255,.18));
+  }
+  .tagline {
+    margin-top: 16px; font-size: 13.5px; letter-spacing: .5em; margin-right: -.5em;
+    color: #c9d6e5; text-shadow: 0 2px 10px rgba(0,0,0,.6);
+  }
+  .tagline b { font-weight: 400; color: var(--accent2); margin: 0 .6em; }
+
+  .search {
+    margin-top: 40px; width: min(720px, 100%);
+    display: flex; align-items: center; gap: 12px;
+    height: 60px; padding: 0 8px 0 22px;
+    border-radius: 30px;
+    background: linear-gradient(180deg, rgba(14,25,42,0.82), rgba(7,14,25,0.82));
+    border: 1px solid var(--line2);
+    box-shadow: 0 10px 40px rgba(0,0,0,.45), 0 0 0 1px rgba(0,0,0,.25), inset 0 1px 0 rgba(255,255,255,.06);
+    backdrop-filter: blur(8px);
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .search:focus-within { border-color: rgba(120,190,255,.7); box-shadow: 0 10px 40px rgba(0,0,0,.45), 0 0 0 4px rgba(92,178,255,.14); }
+  .search svg.ico { width: 22px; height: 22px; stroke: #c3d2e3; fill: none; stroke-width: 2; stroke-linecap: round; flex: none; }
+  .search input {
+    flex: 1; min-width: 0; height: 100%;
+    background: transparent; border: 0; outline: none;
+    font-size: 18px; color: #f2f7fc;
+  }
+  .search input::placeholder { color: #8da0b7; }
+  .search button {
+    width: 46px; height: 46px; flex: none; border: 0; border-radius: 50%; cursor: pointer;
+    display: grid; place-items: center;
+    background: radial-gradient(circle at 35% 30%, #4e9eea, #1f5fb3 70%);
+    box-shadow: 0 0 16px rgba(80,160,255,.45), inset 0 1px 0 rgba(255,255,255,.3);
+    transition: transform .15s, filter .15s;
+  }
+  .search button:hover { filter: brightness(1.15); transform: scale(1.04); }
+  .search button svg { width: 20px; height: 20px; stroke: #fff; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+  .tiles { margin-top: 34px; display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; max-width: 900px; }
+  .tile {
+    position: relative;
+    width: 128px; height: 92px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px;
+    border-radius: 14px; cursor: pointer;
+    background: linear-gradient(180deg, rgba(20,33,52,0.78), rgba(9,17,29,0.82));
+    border: 1px solid var(--line);
+    box-shadow: 0 8px 24px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.05);
+    font-size: 14px; color: #e6eef7;
+    transition: transform .15s, border-color .15s, background .15s;
+  }
+  .tile:hover { transform: translateY(-3px); border-color: rgba(120,180,255,.45); background: linear-gradient(180deg, rgba(28,45,70,0.85), rgba(12,22,37,0.88)); }
+  .tile .fi { width: 34px; height: 34px; display: grid; place-items: center; }
+  .tile .fi img { width: 32px; height: 32px; object-fit: contain; }
+  .tile .letter {
+    width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+    font-family: var(--head); font-size: 18px; color: #fff;
+    background: linear-gradient(135deg, #3d7fd0, #1c3f73);
+  }
+  .tile .name { max-width: 112px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .x {
+    position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; border-radius: 50%;
+    border: 0; background: rgba(0,0,0,.45); color: #cfd9e4; cursor: pointer; display: none;
+    font-size: 14px; line-height: 22px; padding: 0;
+  }
+  .tile:hover .x { display: block; }
+  .tile .x:hover { background: #b83a2e; color: #fff; }
+  .tile.add .plus { font-size: 34px; font-weight: 200; line-height: 34px; color: #b7c7d9; }
+
+  /* ---------- panels (bookmarks, history, ...) ---------- */
+  .panel-wrap { position: absolute; inset: 0; padding: 34px 40px 26px; display: none; overflow: hidden; }
+  .panel {
+    height: 100%; max-width: 980px; margin: 0 auto;
+    display: flex; flex-direction: column;
+    background: var(--glass); border: 1px solid var(--line); border-radius: 18px;
+    backdrop-filter: blur(14px);
+    box-shadow: 0 20px 60px rgba(0,0,0,.45);
+    overflow: hidden;
+  }
+  .phead { display: flex; align-items: center; gap: 14px; padding: 22px 26px 16px; border-bottom: 1px solid var(--line); }
+  .phead h2 { margin: 0; font-family: var(--head); font-weight: 400; font-size: 24px; letter-spacing: .04em; }
+  .phead .grow { flex: 1; }
+  .pbody { flex: 1; overflow: auto; padding: 10px 14px 22px; user-select: text; }
+  .pbody::-webkit-scrollbar { width: 10px; }
+  .pbody::-webkit-scrollbar-thumb { background: rgba(140,170,210,.25); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+  .filter {
+    width: 260px; height: 36px; padding: 0 14px; border-radius: 18px; outline: none;
+    background: rgba(4,9,16,.6); border: 1px solid var(--line2);
+  }
+  .filter:focus { border-color: rgba(120,190,255,.7); }
+  .btn {
+    height: 34px; padding: 0 16px; border-radius: 17px; cursor: pointer; white-space: nowrap;
+    background: rgba(120,160,210,.12); border: 1px solid var(--line2); color: var(--fg);
+    transition: background .15s;
+  }
+  .btn:hover { background: rgba(120,160,210,.22); }
+  .btn.primary { background: linear-gradient(180deg, #3f8fe0, #2565b8); border-color: transparent; }
+  .btn.primary:hover { filter: brightness(1.1); }
+  .btn.danger:hover { background: rgba(200,70,60,.35); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .group { margin: 18px 12px 6px; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+  .row {
+    display: flex; align-items: center; gap: 14px;
+    padding: 10px 12px; border-radius: 10px;
+  }
+  .row:hover { background: rgba(120,160,210,.08); }
+  .row .fav { width: 18px; height: 18px; flex: none; border-radius: 4px; }
+  .row .main-col { flex: 1; min-width: 0; }
+  .row .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row a.title:hover { text-decoration: underline; }
+  .row .sub { font-size: 12.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .row .time { font-size: 12.5px; color: var(--dim); width: 64px; flex: none; }
+  .row .acts { display: flex; gap: 6px; flex: none; }
+  .icon-btn {
+    width: 30px; height: 30px; border-radius: 50%; border: 0; background: transparent; color: var(--muted);
+    cursor: pointer; font-size: 16px; display: grid; place-items: center; opacity: 0; transition: opacity .1s;
+  }
+  .row:hover .icon-btn { opacity: 1; }
+  .icon-btn:hover { background: rgba(200,70,60,.35); color: #fff; }
+  .empty { padding: 60px 20px; text-align: center; color: var(--muted); }
+  .empty .big { font-family: var(--head); font-size: 18px; color: var(--fg); margin-bottom: 6px; }
+  .bar { height: 4px; border-radius: 2px; background: rgba(140,170,210,.18); margin-top: 7px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+  .note { font-size: 13px; color: var(--muted); line-height: 1.55; margin: 6px 12px 14px; }
+  .err { color: var(--danger); margin: 6px 12px; font-size: 13px; }
+
+  /* settings */
+  .sect { margin: 8px 6px 18px; padding: 6px 8px 10px; border-bottom: 1px solid var(--line); }
+  .sect:last-child { border-bottom: 0; }
+  .sect h3 { margin: 12px 6px 8px; font-family: var(--head); font-weight: 400; font-size: 17px; letter-spacing: .03em; color: var(--accent2); }
+  .setting { display: flex; align-items: center; gap: 16px; padding: 10px 6px; }
+  .setting .lbl { flex: 1; }
+  .setting .lbl input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; vertical-align: -3px; margin-right: 6px; }
+  .setting .lbl small { display: block; color: var(--dim); font-size: 12.5px; margin-top: 2px; }
+  .field {
+    height: 36px; padding: 0 12px; border-radius: 10px; outline: none; min-width: 260px;
+    background: rgba(4,9,16,.6); border: 1px solid var(--line2);
+  }
+  .field:focus { border-color: rgba(120,190,255,.7); }
+  select.field option { background: #0d1726; }
+  .switch { position: relative; width: 44px; height: 24px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch span {
+    position: absolute; inset: 0; border-radius: 12px; cursor: pointer;
+    background: rgba(140,170,210,.25); transition: background .2s;
+  }
+  .switch span::after {
+    content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%;
+    background: #dfe8f2; transition: transform .2s;
+  }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(20px); }
+  .pill { display: inline-block; padding: 3px 10px; border-radius: 10px; font-size: 12.5px; background: rgba(120,160,210,.14); }
+  .pill.good { background: rgba(80,190,130,.18); color: #9fe3bd; }
+  .pill.new { background: rgba(92,178,255,.22); color: #bfe0ff; }
+  .pill.bad { background: rgba(220,90,80,.2); color: #ffb3ab; }
+
+  /* modal */
+  .modal-bg { position: fixed; inset: 0; z-index: 10; background: rgba(2,6,12,.55); display: none; align-items: center; justify-content: center; }
+  .modal {
+    width: 400px; padding: 22px 24px; border-radius: 16px;
+    background: var(--glass2); border: 1px solid var(--line2); backdrop-filter: blur(16px);
+    box-shadow: 0 30px 80px rgba(0,0,0,.6);
+  }
+  .modal h3 { margin: 0 0 16px; font-family: var(--head); font-weight: 400; font-size: 20px; }
+  .modal label { display: block; font-size: 12.5px; color: var(--muted); margin: 10px 0 6px; }
+  .modal .field { width: 100%; }
+  .modal .acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+
+  @media (max-width: 760px) {
+    .app { grid-template-columns: 58px 1fr; }
+    .nav span { display: none; }
+    .clock { display: none; }
+    .footer .tag, .footer .sep { display: none; }
+  }
+  @media (max-height: 640px) {
+    .hero-art { display: none; }
+    .search { margin-top: 26px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Night sea, moon, cliffs and lighthouse. Drawn in SVG so it stays sharp and light. -->
+<svg id="scene" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a1729"/>
+      <stop offset=".55" stop-color="#0b1a2d"/>
+      <stop offset=".64" stop-color="#0f243b"/>
+      <stop offset="1" stop-color="#050b14"/>
+    </linearGradient>
+    <radialGradient id="moonGlow" cx="1150" cy="190" r="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a9c8ef" stop-opacity=".38"/>
+      <stop offset=".25" stop-color="#5c86bb" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#0a1729" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#14304f"/>
+      <stop offset=".2" stop-color="#0a1b30"/>
+      <stop offset="1" stop-color="#030810"/>
+    </linearGradient>
+    <linearGradient id="path" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d8e8ff" stop-opacity=".55"/>
+      <stop offset=".5" stop-color="#7fa8dc" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#5d86bb" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="w1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b4a78"/><stop offset=".35" stop-color="#0b223b"/><stop offset="1" stop-color="#040c17"/>
+    </linearGradient>
+    <linearGradient id="w2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#173f66"/><stop offset=".35" stop-color="#091c31"/><stop offset="1" stop-color="#030a13"/>
+    </linearGradient>
+    <linearGradient id="w3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#123557"/><stop offset=".35" stop-color="#08182a"/><stop offset="1" stop-color="#030810"/>
+    </linearGradient>
+    <linearGradient id="beamG" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#fff6dc" stop-opacity=".75"/>
+      <stop offset=".4" stop-color="#e8eefc" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#e8eefc" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="lamp" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#fffbe8"/><stop offset=".3" stop-color="#ffe9a8" stop-opacity=".8"/><stop offset="1" stop-color="#ffd27a" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur30" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="30"/></filter>
+    <filter id="blur8" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="8"/></filter>
+    <filter id="blur3" x="-10%" y="-50%" width="120%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
+    <clipPath id="moonClip"><circle cx="1150" cy="190" r="61.5"/></clipPath>
+    <filter id="foam" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="6"/></filter>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#sky)"/>
+  <rect width="1600" height="900" fill="url(#moonGlow)"/>
+  <g id="stars" fill="#dfe9ff"></g>
+  <circle cx="1150" cy="190" r="92" fill="#9fc0ea" opacity=".22" filter="url(#blur30)"/>
+  <image href="assets/moon.jpg" x="1082.9" y="124.1" width="135.3" height="135.3" clip-path="url(#moonClip)"/>
+
+  <!-- clouds around the moon -->
+  <g filter="url(#blur30)" opacity=".8">
+    <ellipse cx="1310" cy="170" rx="210" ry="60" fill="#22344d"/>
+    <ellipse cx="1420" cy="250" rx="240" ry="70" fill="#1a2a40"/>
+    <ellipse cx="980" cy="120" rx="200" ry="45" fill="#1b2b42"/>
+    <ellipse cx="560" cy="90" rx="320" ry="60" fill="#14223a"/>
+    <ellipse cx="1260" cy="300" rx="160" ry="40" fill="#2a3e5a" opacity=".7"/>
+  </g>
+
+  <!-- sea -->
+  <rect y="548" width="1600" height="352" fill="url(#sea)"/>
+  <rect y="546" width="1600" height="3" fill="#6f95c4" opacity=".35" filter="url(#blur3)"/>
+  <!-- moonlight on the water -->
+  <path d="M1125 550 L1175 550 L1270 900 L1030 900 Z" fill="url(#path)" filter="url(#blur8)"/>
+  <g id="glints" fill="#f2f7ff"></g>
+
+  <!-- rolling waves -->
+  <g class="crest c">
+    <path d="M-60 640 C 120 612, 260 650, 430 628 S 760 600, 940 632 S 1280 610, 1440 636 S 1620 620, 1680 630 L1680 900 L-60 900 Z" fill="url(#w3)"/>
+    <path d="M-60 640 C 120 612, 260 650, 430 628 S 760 600, 940 632 S 1280 610, 1440 636 S 1620 620, 1680 630" fill="none" stroke="#a9cdf5" stroke-opacity=".35" stroke-width="1.6"/>
+  </g>
+  <g class="crest b">
+    <path d="M-60 712 C 140 676, 300 726, 520 700 S 880 668, 1080 706 S 1400 676, 1680 700 L1680 900 L-60 900 Z" fill="url(#w2)"/>
+    <path d="M-60 712 C 140 676, 300 726, 520 700 S 880 668, 1080 706 S 1400 676, 1680 700" fill="none" stroke="#d2e5fb" stroke-opacity=".5" stroke-width="2"/>
+  </g>
+  <g class="crest">
+    <path d="M-60 800 C 160 752, 360 812, 600 782 S 980 742, 1200 790 S 1500 760, 1680 784 L1680 900 L-60 900 Z" fill="url(#w1)"/>
+    <path d="M-60 800 C 160 752, 360 812, 600 782 S 980 742, 1200 790 S 1500 760, 1680 784" fill="none" stroke="#eef5ff" stroke-opacity=".65" stroke-width="2.4"/>
+  </g>
+
+  <g fill="none" stroke="#9fc3ee" stroke-linecap="round">
+    <path d="M420 600 q 40 -6 80 0 M640 590 q 30 -5 60 0 M860 604 q 50 -7 100 0 M1380 596 q 30 -5 60 0" stroke-opacity=".25" stroke-width="1.2"/>
+    <path d="M200 668 q 60 -9 120 0 M560 660 q 50 -8 100 0 M920 672 q 70 -9 140 0 M1440 664 q 50 -8 100 0" stroke-opacity=".3" stroke-width="1.5"/>
+    <path d="M120 742 q 80 -12 160 0 M480 750 q 60 -10 120 0 M1000 744 q 90 -12 180 0 M1360 752 q 70 -10 140 0" stroke-opacity=".35" stroke-width="1.8"/>
+    <path d="M60 850 q 120 -16 240 0 M700 858 q 120 -16 240 0 M1240 846 q 110 -16 220 0" stroke-opacity=".4" stroke-width="2.2"/>
+  </g>
+  <!-- foam where the sea hits the rocks -->
+  <g filter="url(#foam)" fill="#dceaff">
+    <ellipse cx="320" cy="628" rx="70" ry="14" opacity=".32"/>
+    <ellipse cx="300" cy="700" rx="90" ry="18" opacity=".22"/>
+    <ellipse cx="350" cy="772" rx="80" ry="14" opacity=".2"/>
+    <ellipse cx="1262" cy="600" rx="60" ry="12" opacity=".3"/>
+    <ellipse cx="1300" cy="676" rx="80" ry="16" opacity=".22"/>
+  </g>
+
+  <!-- left cliffs -->
+  <path d="M0 360 L60 372 L110 420 L170 430 L210 480 L260 520 L300 600 L340 640 L320 700 L260 760 L200 820 L120 900 L0 900 Z" fill="#060c15"/>
+  <path d="M0 360 L60 372 L110 420 L170 430 L210 480 L260 520 L300 600" fill="none" stroke="#3b5677" stroke-opacity=".35" stroke-width="2"/>
+  <path d="M120 900 L260 800 L420 830 L520 900 Z" fill="#04080f"/>
+
+  <!-- right cliffs + lighthouse -->
+  <path d="M1600 300 L1530 330 L1440 344 L1380 380 L1340 440 L1300 500 L1270 560 L1300 600 L1360 640 L1420 700 L1500 760 L1600 790 Z" fill="#060c15"/>
+  <path d="M1440 344 L1380 380 L1340 440 L1300 500 L1270 560" fill="none" stroke="#3b5677" stroke-opacity=".4" stroke-width="2"/>
+  <path d="M1600 760 L1480 820 L1420 900 L1600 900 Z" fill="#04080f"/>
+  <g>
+    <path class="beam" d="M1468 318 L1040 250 L1040 330 Z" fill="url(#beamG)" filter="url(#blur8)"/>
+    <path d="M1458 344 L1462 300 L1474 300 L1478 344 Z" fill="#cdd8e6"/>
+    <rect x="1458" y="322" width="20" height="5" fill="#8a2f2f"/>
+    <rect x="1460" y="296" width="16" height="8" fill="#1b2738"/>
+    <path d="M1458 296 L1468 286 L1478 296 Z" fill="#1b2738"/>
+    <circle cx="1468" cy="300" r="20" fill="url(#lamp)"/>
+    <rect x="1450" y="342" width="36" height="6" fill="#121b28"/>
+  </g>
+</svg>
+<div class="vignette"></div>
+
+<div class="app">
+  <nav class="sidebar">
+    <button class="nav" data-page="home"><svg viewBox="0 0 24 24"><path d="M3.5 11 12 4l8.5 7"/><path d="M6 9.5V20h4v-5.5h4V20h4V9.5"/></svg><span>Home</span></button>
+    <button class="nav" data-page="bookmarks"><svg viewBox="0 0 24 24"><path d="m12 3.6 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/></svg><span>Bookmarks</span></button>
+    <button class="nav" data-page="history"><svg viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4v4.5H8"/><path d="M12 7.5V12l3 2"/></svg><span>History</span></button>
+    <button class="nav" data-page="downloads"><svg viewBox="0 0 24 24"><path d="M12 3.5V15"/><path d="m7 10 5 5 5-5"/><path d="M4 15v5h16v-5"/></svg><span>Downloads</span></button>
+    <button class="nav" data-page="extensions"><svg viewBox="0 0 24 24"><path d="M9 4.5a2 2 0 0 1 4 0V6h4v4h1.5a2 2 0 0 1 0 4H17v5H6v-4.5h1.5a2 2 0 0 0 0-4H6V6h3z"/></svg><span>Extensions</span></button>
+    <button class="nav" data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg><span>Settings</span></button>
+  </nav>
+
+  <main class="main">
+    <div class="clock" id="clock"><div class="t" id="clockTime"></div><div class="d" id="clockDate"></div></div>
+
+    <section class="home" id="page-home">
+      <div class="hero-art"></div>
+      <div class="wordmark">WHITE TIDE</div>
+      <div class="tagline">BROWSE<b>•</b>EXPLORE<b>•</b>DISCOVER</div>
+      <form class="search" id="searchForm" autocomplete="off">
+        <svg class="ico" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.5 5.5"/></svg>
+        <input id="q" type="text" placeholder="Search the web..." spellcheck="false" autofocus>
+        <button type="submit" title="Search"><svg viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></button>
+      </form>
+      <div class="tiles" id="tiles"></div>
+    </section>
+
+    <section class="panel-wrap" id="page-bookmarks">
+      <div class="panel">
+        <div class="phead"><h2>Bookmarks</h2><div class="grow"></div><input class="filter" id="bmFilter" placeholder="Search bookmarks"></div>
+        <div class="pbody" id="bmList"></div>
+      </div>
+    </section>
+
+    <section class="panel-wrap" id="page-history">
+      <div class="panel">
+        <div class="phead"><h2>History</h2><div class="grow"></div><input class="filter" id="hiFilter" placeholder="Search history"><button class="btn danger" id="hiClear">Clear all</button></div>
+        <div class="pbody" id="hiList"></div>
+      </div>
+    </section>
+
+    <section class="panel-wrap" id="page-downloads">
+      <div class="panel">
+        <div class="phead"><h2>Downloads</h2><div class="grow"></div><button class="btn" id="dlClear">Clear list</button></div>
+        <div class="pbody" id="dlList"></div>
+      </div>
+    </section>
+
+    <section class="panel-wrap" id="page-extensions">
+      <div class="panel">
+        <div class="phead"><h2>Extensions</h2><div class="grow"></div><button class="btn primary" id="extAdd">Load unpacked extension</button></div>
+        <div class="pbody">
+          <p class="note">White Tide can run Chrome and Edge extensions that work without a toolbar popup, for example content blockers such as uBlock Origin Lite.
+            Download and unzip the extension, then choose the folder that contains <b>manifest.json</b>. Reload open pages after adding one.</p>
+          <div id="extErr" class="err"></div>
+          <div id="extList"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel-wrap" id="page-settings">
+      <div class="panel">
+        <div class="phead"><h2>Settings</h2></div>
+        <div class="pbody" id="settingsBody">
+          <div class="sect" id="set-general">
+            <h3>General</h3>
+            <div class="setting"><div class="lbl">Search engine<small>Used by the address bar and the start page</small></div>
+              <select class="field" id="sEngine">
+                <option value="https://duckduckgo.com/?q=">DuckDuckGo</option>
+                <option value="https://www.google.com/search?q=">Google</option>
+                <option value="https://www.bing.com/search?q=">Bing</option>
+                <option value="https://search.brave.com/search?q=">Brave Search</option>
+                <option value="https://www.startpage.com/do/search?q=">Startpage</option>
+              </select></div>
+            <div class="setting"><div class="lbl">Home button opens<small>Leave empty for this start page</small></div>
+              <input class="field" id="sHome" placeholder="White Tide start page"></div>
+          </div>
+
+          <div class="sect" id="set-import">
+            <h3>Import from another browser</h3>
+            <div class="setting"><div class="lbl">Bring over your stuff<small>Works with Chrome, Edge, Brave, Opera, Vivaldi and Firefox. Cookies are not copied.</small></div>
+              <select class="field" id="imSource"><option value="">Looking for browsers…</option></select></div>
+            <div class="setting"><div class="lbl">
+                <label style="margin-right:22px"><input type="checkbox" id="imBm" checked> Bookmarks</label>
+                <label style="margin-right:22px"><input type="checkbox" id="imHi" checked> History</label>
+                <label style="margin-right:22px"><input type="checkbox" id="imPw" checked> Passwords</label>
+                <label><input type="checkbox" id="imAf" checked> Autofill entries</label>
+                <small>Passwords and autofill entries go into White Tide's keychain after a quick restart.</small></div>
+              <button class="btn primary" id="imGo">Import</button></div>
+            <div class="setting"><div class="lbl">Import a password file<small>A CSV export from any browser or password manager. Use this for passwords a browser keeps locked:
+                Edge: Settings › Passwords › ⋯ › Export passwords. Chrome: Password Manager › Settings › Export passwords. Firefox: Passwords › ⋯ › Export passwords.</small></div>
+              <button class="btn" id="imFile">Choose file…</button></div>
+            <div class="setting" id="imResult" style="display:none"><div class="lbl"><small id="imMsg" style="font-size:13.5px">&nbsp;</small></div>
+              <button class="btn primary" id="imRestart" style="display:none">Restart now</button></div>
+          </div>
+
+          <div class="sect" id="set-passwords">
+            <h3>Passwords</h3>
+            <div class="setting"><div class="lbl">Offer to save passwords and fill forms<small>Saved passwords are encrypted so only your Windows account can open them, and filled in when you sign in again.</small></div><label class="switch"><input type="checkbox" id="sSavePw"><span></span></label></div>
+            <div class="setting"><div class="lbl">Saved passwords<small id="pwInfo">&nbsp;</small></div>
+              <input class="filter" id="pwFilter" placeholder="Search passwords"></div>
+            <div id="pwList"></div>
+          </div>
+
+          <div class="sect" id="set-privacy">
+            <h3>Privacy &amp; performance</h3>
+            <div class="setting"><div class="lbl">Block ads and trackers<small>Uses less memory and data</small></div><label class="switch"><input type="checkbox" id="sAds"><span></span></label></div>
+            <div class="setting"><div class="lbl">Block YouTube ads<small>Built in, no extension needed. Applies to YouTube pages you open or reload after changing it.</small></div><label class="switch"><input type="checkbox" id="sYt"><span></span></label></div>
+            <div class="setting"><div class="lbl">Block images<small>Ultra-lite mode, reload pages to see it</small></div><label class="switch"><input type="checkbox" id="sImages"><span></span></label></div>
+            <div class="setting"><div class="lbl">Block video and audio</div><label class="switch"><input type="checkbox" id="sMedia"><span></span></label></div>
+            <div class="setting"><div class="lbl">Put idle tabs to sleep<small>Sleeping tabs free their memory and reload when you return</small></div>
+              <select class="field" id="sSleepMin" style="min-width:120px">
+                <option value="2">after 2 min</option><option value="5">after 5 min</option><option value="10">after 10 min</option>
+                <option value="30">after 30 min</option><option value="60">after 1 hour</option>
+              </select>
+              <label class="switch"><input type="checkbox" id="sSleep"><span></span></label></div>
+            <div class="setting"><div class="lbl">Clear browsing data<small>Cookies, cache and site data. You'll be signed out of websites.</small></div><button class="btn danger" id="sClear">Clear…</button></div>
+          </div>
+
+          <div class="sect" id="set-updates">
+            <h3>Updates</h3>
+            <div class="setting"><div class="lbl">White Tide <span id="uVer"></span><small id="uMsg">&nbsp;</small></div>
+              <span class="pill" id="uPill" style="display:none"></span>
+              <button class="btn" id="uCheck">Check now</button>
+              <button class="btn primary" id="uInstall" style="display:none">Install &amp; restart</button></div>
+            <div class="setting"><div class="lbl">Check for updates when White Tide starts</div><label class="switch"><input type="checkbox" id="uAuto"><span></span></label></div>
+            <div class="setting"><div class="lbl">Update source<small>A folder or web address that has <b>update.json</b>. Empty uses the default.</small></div>
+              <input class="field" id="uFeed" style="min-width:340px"><button class="btn" id="uFeedSave">Save</button></div>
+          </div>
+
+          <div class="sect" id="set-about">
+            <h3>About</h3>
+            <p class="note">White Tide is a small, memory-friendly browser built on Microsoft Edge WebView2, so it uses the Edge engine already on your PC.
+            Shortcuts: Ctrl+T new tab · Ctrl+W close tab · Ctrl+L address bar · Ctrl+D bookmark · Ctrl+H history · Ctrl+J downloads · Ctrl+Tab next tab · F12 developer tools.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <img src="assets/wave.png" alt="">
+    <span class="brand">WHITE TIDE</span><span id="ver"></span>
+    <span class="sep"></span><span class="tag">Fast. Private. Yours.</span>
+    <div class="links"><a data-go="settings/privacy">Privacy</a><span class="sep"></span><a data-go="settings/updates">Updates</a><span class="sep"></span><a data-go="settings/about">Support</a></div>
+  </footer>
+</div>
+
+<div class="modal-bg" id="modal">
+  <form class="modal" id="addForm" autocomplete="off">
+    <h3>Add a site</h3>
+    <label for="addName">Name</label><input class="field" id="addName" placeholder="e.g. Twitch">
+    <label for="addUrl">Address</label><input class="field" id="addUrl" placeholder="twitch.tv" required>
+    <div class="acts"><button type="button" class="btn" id="addCancel">Cancel</button><button type="submit" class="btn primary">Add</button></div>
+  </form>
+</div>
+
+<script>
+(() => {
+  const host = window.chrome && window.chrome.webview;
+  const send = msg => host && host.postMessage(msg);
+  const $ = id => document.getElementById(id);
+
+  // ---------- state from the browser ----------
+  let state = {
+    version: '', settings: { searchEngine: 'https://duckduckgo.com/?q=', blockAds: true, autoSuspend: true, autoSuspendMinutes: 5, checkUpdatesOnStart: true },
+    favorites: [
+      { title: 'YouTube', url: 'https://www.youtube.com/' }, { title: 'Google', url: 'https://www.google.com/' },
+      { title: 'Discord', url: 'https://discord.com/app' }, { title: 'Steam', url: 'https://store.steampowered.com/' },
+      { title: 'Reddit', url: 'https://www.reddit.com/' }
+    ],
+    bookmarks: [], history: [], downloads: [], update: { status: 'idle' }
+  };
+  let extensions = { items: [], error: null };
+
+  if (host) {
+    host.addEventListener('message', e => {
+      const m = e.data;
+      if (!m || typeof m !== 'object') return;
+      if (m.type === 'state') { state = m; renderAll(); }
+      if (m.type === 'extensions') { extensions = m; renderExtensions(); }
+      if (m.type === 'importSources') renderImportSources(m.items || []);
+      if (m.type === 'importResult') {
+        $('imGo').disabled = false; $('imFile').disabled = false;
+        $('imResult').style.display = '';
+        $('imMsg').textContent = m.message; $('imMsg').style.color = m.ok ? '#9fe3bd' : '#ffb3ab';
+        $('imRestart').style.display = m.restart ? '' : 'none';
+      }
+      if (m.type === 'passwords') { passwords = m; renderPasswords(); }
+    });
+    send({ type: 'ready' });
+  }
+
+  // ---------- helpers ----------
+  function el(tag, props, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (k === 'class') n.className = v;
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+      else if (v !== undefined && v !== null && v !== false) n.setAttribute(k, v);
+    }
+    for (const kid of kids.flat()) if (kid !== null && kid !== undefined) n.append(kid.nodeType ? kid : String(kid));
+    return n;
+  }
+  const hostOf = u => { try { return new URL(u).host; } catch { return ''; } };
+  const originOf = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : ''; } catch { return ''; } };
+  function favImg(url, cls) {
+    const o = originOf(url);
+    const img = el('img', { class: cls, alt: '', src: o ? o + '/favicon.ico' : 'assets/wave.png' });
+    img.onerror = () => { img.onerror = null; img.src = 'assets/wave.png'; };
+    return img;
+  }
+  const fmtBytes = b => !b ? '' : b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB';
+  const fileName = p => (p || '').split(/[\\/]/).pop();
+  function dayLabel(d) {
+    const t = new Date(); t.setHours(0, 0, 0, 0);
+    const x = new Date(d); x.setHours(0, 0, 0, 0);
+    const diff = Math.round((t - x) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    return new Date(d).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  }
+  const timeOf = d => new Date(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const empty = (big, small, extra) => el('div', { class: 'empty' }, el('div', { class: 'big' }, big), small, extra);
+
+  // ---------- pages ----------
+  const pages = ['home', 'bookmarks', 'history', 'downloads', 'extensions', 'settings'];
+  function route() {
+    const [page, sub] = (location.hash.slice(1) || 'home').split('/');
+    const name = pages.includes(page) ? page : 'home';
+    for (const p of pages) $('page-' + p).style.display = p === name ? (p === 'home' ? 'flex' : 'block') : 'none';
+    document.querySelectorAll('.nav').forEach(b => b.classList.toggle('active', b.dataset.page === name));
+    $('clock').style.display = name === 'home' ? '' : 'none';
+    document.title = name === 'home' ? 'New Tab' : name[0].toUpperCase() + name.slice(1);
+    if (name === 'extensions') send({ type: 'getExtensions' });
+    if (name === 'settings' && !importAsked) { importAsked = true; send({ type: 'getImportSources' }); }
+    if (name === 'settings') send({ type: 'getPasswords' });
+    if (name === 'home') setTimeout(() => $('q').focus(), 0);
+    if (name === 'settings' && sub) { const t = $('set-' + sub); if (t) t.scrollIntoView({ block: 'start' }); }
+  }
+  document.querySelectorAll('.nav').forEach(b => b.addEventListener('click', () => {
+    location.hash = b.dataset.page === 'home' ? '' : b.dataset.page;
+    if (b.dataset.page === 'home') route();
+  }));
+  document.querySelectorAll('[data-go]').forEach(a => a.addEventListener('click', () => { location.hash = a.dataset.go; route(); }));
+  window.addEventListener('hashchange', route);
+
+  // ---------- clock ----------
+  function tick() {
+    const d = new Date();
+    $('clockTime').textContent = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    const h = d.getHours();
+    const greet = h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+    $('clockDate').textContent = greet + ' · ' + d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+  }
+  tick(); setInterval(tick, 10000);
+
+  // ---------- search ----------
+  function looksLikeUrl(t) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return true;
+    if (/\s/.test(t)) return false;
+    return t === 'localhost' || /^localhost:\d+/.test(t) || /^[^.]+\.[^.]+/.test(t);
+  }
+  $('searchForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const q = $('q').value.trim();
+    if (!q) return;
+    if (looksLikeUrl(q)) location.href = /^[a-z][a-z0-9+.-]*:\/\//i.test(q) ? q : 'https://' + q;
+    else location.href = (state.settings.searchEngine || 'https://duckduckgo.com/?q=') + encodeURIComponent(q);
+  });
+
+  // ---------- favorites ----------
+  function renderTiles() {
+    const box = $('tiles');
+    box.replaceChildren();
+    for (const f of state.favorites) {
+      const o = originOf(f.url);
+      const icon = el('div', { class: 'fi' });
+      const letter = el('div', { class: 'letter' }, (f.title || hostOf(f.url) || '?').trim()[0].toUpperCase());
+      if (o) {
+        const img = el('img', { alt: '', src: o + '/favicon.ico' });
+        img.onerror = () => icon.replaceChildren(letter);
+        icon.append(img);
+      } else icon.append(letter);
+      const x = el('button', { class: 'x', title: 'Remove', type: 'button', onclick: ev => {
+        ev.preventDefault(); ev.stopPropagation();
+        state.favorites = state.favorites.filter(v => v !== f); renderTiles();
+        send({ type: 'removeFavorite', url: f.url });
+      } }, '×');
+      box.append(el('a', { class: 'tile', href: f.url, title: f.url }, icon, el('div', { class: 'name' }, f.title || hostOf(f.url)), x));
+    }
+    box.append(el('button', { class: 'tile add', type: 'button', onclick: openAdd }, el('div', { class: 'plus' }, '+'), el('div', { class: 'name' }, 'Add Site')));
+  }
+  function openAdd() {
+    $('addName').value = ''; $('addUrl').value = '';
+    $('modal').style.display = 'flex';
+    setTimeout(() => $('addUrl').focus(), 0);
+  }
+  const closeAdd = () => { $('modal').style.display = 'none'; };
+  $('addCancel').addEventListener('click', closeAdd);
+  $('modal').addEventListener('mousedown', e => { if (e.target === $('modal')) closeAdd(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAdd(); });
+  $('addForm').addEventListener('submit', e => {
+    e.preventDefault();
+    let url = $('addUrl').value.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    const title = $('addName').value.trim();
+    if (host) send({ type: 'addFavorite', title, url });
+    else { state.favorites.push({ title: title || hostOf(url), url }); renderTiles(); }
+    closeAdd();
+  });
+
+  // ---------- bookmarks ----------
+  function renderBookmarks() {
+    const box = $('bmList');
+    const f = $('bmFilter').value.trim().toLowerCase();
+    const items = state.bookmarks.filter(b => !f || (b.title + ' ' + b.url).toLowerCase().includes(f));
+    box.replaceChildren();
+    if (!items.length) {
+      box.append(f ? empty('No matches') : empty('No bookmarks yet', 'Click the star in the toolbar (or press Ctrl+D) to bookmark a page.', importLink()));
+      return;
+    }
+    for (const b of items) {
+      box.append(el('div', { class: 'row' },
+        favImg(b.url, 'fav'),
+        el('div', { class: 'main-col' }, el('a', { class: 'title', href: b.url }, b.title || b.url), el('div', { class: 'sub' }, b.url)),
+        el('div', { class: 'acts' }, el('button', { class: 'icon-btn', title: 'Remove bookmark', onclick: () => send({ type: 'removeBookmark', url: b.url }) }, '×'))));
+    }
+  }
+  $('bmFilter').addEventListener('input', renderBookmarks);
+
+  // ---------- history ----------
+  function renderHistory() {
+    const box = $('hiList');
+    const f = $('hiFilter').value.trim().toLowerCase();
+    const items = state.history.filter(h => !f || (h.title + ' ' + h.url).toLowerCase().includes(f));
+    box.replaceChildren();
+    if (!items.length) { box.append(f ? empty('No matches') : empty('No history yet', 'Pages you visit will show up here.', importLink())); return; }
+    let last = '';
+    for (const h of items) {
+      const day = dayLabel(h.visited);
+      if (day !== last) { box.append(el('div', { class: 'group' }, day)); last = day; }
+      box.append(el('div', { class: 'row' },
+        el('div', { class: 'time' }, timeOf(h.visited)),
+        favImg(h.url, 'fav'),
+        el('div', { class: 'main-col' }, el('a', { class: 'title', href: h.url }, h.title || h.url), el('div', { class: 'sub' }, hostOf(h.url))),
+        el('div', { class: 'acts' }, el('button', { class: 'icon-btn', title: 'Remove from history', onclick: () => send({ type: 'removeHistory', url: h.url }) }, '×'))));
+    }
+  }
+  $('hiFilter').addEventListener('input', renderHistory);
+  $('hiClear').addEventListener('click', () => { if (confirm('Clear all browsing history?')) send({ type: 'clearHistory' }); });
+
+  // ---------- downloads ----------
+  function renderDownloads() {
+    const box = $('dlList');
+    box.replaceChildren();
+    if (!state.downloads.length) { box.append(empty('No downloads', 'Files you download will be listed here.')); return; }
+    for (const d of state.downloads) {
+      const pct = d.total > 0 ? Math.min(100, Math.round(d.received * 100 / d.total)) : 0;
+      const status = d.state === 'completed' ? fmtBytes(d.total || d.received) + ' · ' + hostOf(d.url)
+                   : d.state === 'interrupted' ? 'Failed or cancelled · ' + hostOf(d.url)
+                   : 'Downloading… ' + fmtBytes(d.received) + (d.total ? ' of ' + fmtBytes(d.total) : '');
+      const main = el('div', { class: 'main-col' },
+        el('div', { class: 'title' }, fileName(d.path) || d.url),
+        el('div', { class: 'sub' }, status),
+        d.state === 'inprogress' ? el('div', { class: 'bar' }, el('i', { style: 'width:' + pct + '%' })) : null);
+      const acts = el('div', { class: 'acts' });
+      if (d.state === 'completed') {
+        acts.append(el('button', { class: 'btn', onclick: () => send({ type: 'openDownload', id: d.id }) }, 'Open'),
+                    el('button', { class: 'btn', onclick: () => send({ type: 'showDownload', id: d.id }) }, 'Show in folder'));
+      }
+      box.append(el('div', { class: 'row' }, el('div', { class: 'time' }, timeOf(d.started)), main, acts));
+    }
+  }
+  $('dlClear').addEventListener('click', () => send({ type: 'clearDownloads' }));
+
+  // ---------- extensions ----------
+  function renderExtensions() {
+    $('extErr').textContent = extensions.error || '';
+    const box = $('extList');
+    box.replaceChildren();
+    if (!extensions.items.length) { box.append(empty('No extensions', 'Load an unpacked extension folder to add one.')); return; }
+    for (const x of extensions.items) {
+      const sw = el('label', { class: 'switch', title: x.enabled ? 'Turn off' : 'Turn on' },
+        el('input', { type: 'checkbox', checked: x.enabled ? 'checked' : null, onchange: ev => send({ type: 'toggleExtension', id: x.id, enabled: ev.target.checked }) }),
+        el('span'));
+      box.append(el('div', { class: 'row' },
+        el('div', { class: 'main-col' }, el('div', { class: 'title' }, x.name), el('div', { class: 'sub' }, x.id)),
+        sw,
+        el('button', { class: 'btn danger', onclick: () => { if (confirm('Remove ' + x.name + '?')) send({ type: 'removeExtension', id: x.id }); } }, 'Remove')));
+    }
+  }
+  $('extAdd').addEventListener('click', () => send({ type: 'addExtension' }));
+
+  // ---------- settings ----------
+  const set = (key, value) => send({ type: 'setSetting', key, value });
+  function renderSettings() {
+    const s = state.settings;
+    const engine = $('sEngine');
+    if (![...engine.options].some(o => o.value === s.searchEngine) && s.searchEngine)
+      engine.append(el('option', { value: s.searchEngine }, 'Custom'));
+    engine.value = s.searchEngine;
+    if (document.activeElement !== $('sHome')) $('sHome').value = s.homeUrl || '';
+    $('sAds').checked = !!s.blockAds;
+    $('sYt').checked = s.blockYouTubeAds !== false;
+    $('sImages').checked = !!s.blockImages;
+    $('sMedia').checked = !!s.blockMedia;
+    $('sSleep').checked = !!s.autoSuspend;
+    $('sSavePw').checked = s.savePasswords !== false;
+    const mins = String(s.autoSuspendMinutes || 5);
+    if (![...$('sSleepMin').options].some(o => o.value === mins)) $('sSleepMin').append(el('option', { value: mins }, 'after ' + mins + ' min'));
+    $('sSleepMin').value = mins;
+    $('uAuto').checked = !!s.checkUpdatesOnStart;
+    if (document.activeElement !== $('uFeed')) $('uFeed').value = s.updateFeed || '';
+    $('uFeed').placeholder = state.defaultUpdateFeed || 'Folder or https:// address';
+
+    const u = state.update || {};
+    $('uVer').textContent = state.version ? 'v' + state.version : '';
+    $('uMsg').textContent = u.message || ' ';
+    const pill = $('uPill');
+    const pills = { available: ['new', 'Update v' + u.version], uptodate: ['good', 'Up to date'], error: ['bad', 'Problem'], checking: ['', 'Checking…'], installing: ['new', 'Installing…'] };
+    if (pills[u.status]) { pill.style.display = ''; pill.className = 'pill ' + pills[u.status][0]; pill.textContent = pills[u.status][1]; }
+    else pill.style.display = 'none';
+    $('uInstall').style.display = u.status === 'available' ? '' : 'none';
+    $('uCheck').disabled = u.status === 'checking' || u.status === 'installing';
+  }
+  $('sEngine').addEventListener('change', e => set('searchEngine', e.target.value));
+  $('sHome').addEventListener('change', e => set('homeUrl', e.target.value));
+  $('sAds').addEventListener('change', e => set('blockAds', e.target.checked));
+  $('sYt').addEventListener('change', e => set('blockYouTubeAds', e.target.checked));
+  $('sSavePw').addEventListener('change', e => set('savePasswords', e.target.checked));
+  $('sImages').addEventListener('change', e => set('blockImages', e.target.checked));
+  $('sMedia').addEventListener('change', e => set('blockMedia', e.target.checked));
+  $('sSleep').addEventListener('change', e => set('autoSuspend', e.target.checked));
+  $('sSleepMin').addEventListener('change', e => set('autoSuspendMinutes', parseInt(e.target.value, 10)));
+  $('sClear').addEventListener('click', () => send({ type: 'clearData' }));
+  $('uAuto').addEventListener('change', e => set('checkUpdatesOnStart', e.target.checked));
+  $('uCheck').addEventListener('click', () => send({ type: 'checkUpdate' }));
+  $('uInstall').addEventListener('click', () => send({ type: 'installUpdate' }));
+  $('uFeedSave').addEventListener('click', () => set('updateFeed', $('uFeed').value.trim()));
+
+  // ---------- import ----------
+  let importAsked = false;
+  function renderImportSources(items) {
+    const sel = $('imSource');
+    sel.replaceChildren();
+    if (!items.length) { sel.append(el('option', { value: '' }, 'No other browsers found')); $('imGo').disabled = true; return; }
+    for (const x of items) sel.append(el('option', { value: x.id }, x.name));
+    $('imGo').disabled = false;
+  }
+  $('imGo').addEventListener('click', () => {
+    if (!$('imSource').value) return;
+    $('imGo').disabled = true;
+    $('imMsg').style.color = '';
+    $('imMsg').textContent = 'Importing… if it says the file is locked, close that browser first.';
+    $('imResult').style.display = '';
+    $('imRestart').style.display = 'none';
+    send({ type: 'import', id: $('imSource').value, bookmarks: $('imBm').checked, history: $('imHi').checked,
+           passwords: $('imPw').checked, autofill: $('imAf').checked });
+  });
+  $('imFile').addEventListener('click', () => {
+    $('imFile').disabled = true;
+    send({ type: 'importPasswordsFile' });
+  });
+  $('imRestart').addEventListener('click', () => send({ type: 'restartToFinishImport' }));
+
+  // ---------- saved passwords ----------
+  // The page only ever gets sites and user names; "Copy" asks the browser to put the password
+  // on the clipboard directly.
+  let passwords = { items: [] };
+  function renderPasswords() {
+    const box = $('pwList');
+    const f = $('pwFilter').value.trim().toLowerCase();
+    const all = passwords.items || [];
+    const items = all.filter(p => !f || (p.site + ' ' + p.username).toLowerCase().includes(f));
+    $('pwInfo').textContent = passwords.error ? 'Couldn\'t read saved passwords: ' + passwords.error
+      : (all.length ? all.length + ' saved' : 'None yet') + (passwords.pending ? ' · an import is waiting for a restart' : '');
+    box.replaceChildren();
+    if (!items.length) {
+      if (!passwords.error) box.append(el('div', { class: 'note' }, f ? 'No matches.' : 'Passwords you save while signing in, or import above, show up here.'));
+      return;
+    }
+    for (const p of items) {
+      box.append(el('div', { class: 'row' },
+        favImg('https://' + p.site + '/', 'fav'),
+        el('div', { class: 'main-col' }, el('div', { class: 'title' }, p.site), el('div', { class: 'sub' }, p.username || '(no user name)')),
+        el('button', { class: 'btn', onclick: () => send({ type: 'copyPassword', id: p.id }) }, 'Copy password')));
+    }
+  }
+  $('pwFilter').addEventListener('input', renderPasswords);
+  const importLink = () => el('div', { style: 'margin-top:14px' },
+    el('button', { class: 'btn', onclick: () => { location.hash = 'settings/import'; } }, 'Import from another browser'));
+
+  function renderAll() {
+    $('ver').textContent = state.version ? 'v' + state.version : '';
+    renderTiles(); renderBookmarks(); renderHistory(); renderDownloads(); renderSettings();
+  }
+
+  // ---------- scene details ----------
+  (function decorate() {
+    const ns = 'http://www.w3.org/2000/svg';
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const stars = $('stars');
+    for (let i = 0; i < 140; i++) {
+      const c = document.createElementNS(ns, 'circle');
+      const x = rnd() * 1600, y = rnd() * 520;
+      if (Math.hypot(x - 1150, y - 190) < 200) continue; // keep the moon area clear
+      c.setAttribute('cx', x.toFixed(1)); c.setAttribute('cy', y.toFixed(1));
+      c.setAttribute('r', (rnd() * 1.1 + 0.3).toFixed(2));
+      c.setAttribute('opacity', (rnd() * 0.6 + 0.15).toFixed(2));
+      stars.append(c);
+    }
+    const glints = $('glints');
+    for (let i = 0; i < 26; i++) {
+      const y = 560 + Math.pow(rnd(), 1.4) * 320;
+      const spread = 60 + (y - 560) * 0.55;
+      const r = document.createElementNS(ns, 'rect');
+      r.setAttribute('x', (1150 + (rnd() - 0.5) * spread * 2).toFixed(1));
+      r.setAttribute('y', y.toFixed(1));
+      r.setAttribute('width', (8 + rnd() * 30).toFixed(1));
+      r.setAttribute('height', '1.6');
+      r.setAttribute('rx', '1');
+      r.setAttribute('class', 'glint');
+      r.style.animationDelay = (-rnd() * 3.2).toFixed(2) + 's';
+      glints.append(r);
+    }
+  })();
+
+  renderAll();
+  route();
+})();
+</script>
+</body>
+</html>

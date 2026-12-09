@@ -1,0 +1,544 @@
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace LiteBrowser;
+
+/// <summary>What a tab needs from the window that owns it.</summary>
+public interface ITabHost
+{
+    CoreWebView2Environment Environment { get; }
+    void TabChanged(BrowserTab tab);
+    void TabStatus(BrowserTab tab, string message);
+    void TabNavigated(BrowserTab tab);
+    void TabWebMessage(BrowserTab tab, string json);
+    void TabDownload(BrowserTab tab, CoreWebView2DownloadOperation op);
+    Task<BrowserTab> TabPopupAsync(BrowserTab opener);
+    void TabCloseRequested(BrowserTab tab);
+}
+
+/// <summary>
+/// A single browser tab. Wraps a WebView2 instance so we can suspend/resume it
+/// to keep memory use down.
+/// </summary>
+public sealed class BrowserTab : IDisposable
+{
+    public const string HomeHost = "home.whitetide";
+    public const string HomeOrigin = "https://" + HomeHost + "/";
+    public const string HomeUrl = HomeOrigin + "start.html";
+
+    private readonly ITabHost _host;
+
+    /// <summary>Panel shown in the content area while this tab is selected.</summary>
+    public Panel View { get; }
+    public WebView2? WebView { get; private set; }
+
+    public string Title { get; private set; } = "New Tab";
+    public string Url { get; private set; } = "about:blank";
+    public Image? Favicon { get; private set; }
+    public bool IsLoading { get; private set; }
+    public bool IsSuspended { get; private set; }
+    public bool IsHome => IsHomeUrl(Url);
+
+    public static bool IsHomeUrl(string? url) =>
+        url != null && url.StartsWith(HomeOrigin, StringComparison.OrdinalIgnoreCase);
+
+    private string _suspendedUrl = "about:blank";
+    private bool _isInitialized;
+    private bool _filterRegistered;
+    private bool _blockAds, _blockImages, _blockMedia;
+
+    public BrowserTab(ITabHost host)
+    {
+        _host = host;
+        View = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Field, Visible = false };
+    }
+
+    public async Task InitializeAsync()
+    {
+        if (_isInitialized || IsSuspended) return;
+        _isInitialized = true;
+
+        var webView = new WebView2
+        {
+            Dock = DockStyle.Fill,
+            DefaultBackgroundColor = Theme.Field
+        };
+        WebView = webView;
+        View.Controls.Add(webView);
+
+        await webView.EnsureCoreWebView2Async(_host.Environment);
+        var core = webView.CoreWebView2;
+        core.SetVirtualHostNameToFolderMapping(HomeHost, Path.Combine(AppContext.BaseDirectory, "web"),
+            CoreWebView2HostResourceAccessKind.DenyCors);
+        WireEvents(webView);
+        ApplySettings(core);
+    }
+
+    private void WireEvents(WebView2 webView)
+    {
+        var core = webView.CoreWebView2;
+
+        core.DocumentTitleChanged += (_, _) =>
+        {
+            Title = string.IsNullOrWhiteSpace(core.DocumentTitle) ? "New Tab" : core.DocumentTitle;
+            _host.TabChanged(this);
+        };
+
+        core.SourceChanged += (_, _) =>
+        {
+            Url = core.Source ?? "about:blank";
+            _host.TabChanged(this);
+        };
+
+        core.NavigationStarting += (_, e) =>
+        {
+            // Dark behind White Tide's own start page (no white flash), white behind web pages
+            // like every other browser (pages that don't set a background expect white).
+            try { webView.DefaultBackgroundColor = IsHomeUrl(e.Uri) ? Theme.Field : Color.White; } catch { }
+            IsLoading = true;
+            _host.TabChanged(this);
+        };
+
+        core.NavigationCompleted += (_, e) =>
+        {
+            IsLoading = false;
+            _host.TabChanged(this);
+            if (e.IsSuccess) _host.TabNavigated(this);
+            // Sites like YouTube cancel the browser's navigation and load the page themselves; that's not an error.
+            else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled &&
+                     e.WebErrorStatus != CoreWebView2WebErrorStatus.ConnectionAborted)
+                _host.TabStatus(this, $"Couldn't load page ({e.WebErrorStatus})");
+        };
+
+        core.FaviconChanged += async (_, _) =>
+        {
+            try
+            {
+                using var stream = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
+                Image? img = null;
+                if (stream != null && stream.Length > 0)
+                {
+                    var ms = new MemoryStream();
+                    await stream.CopyToAsync(ms);
+                    ms.Position = 0;
+                    img = Image.FromStream(ms);
+                }
+                var old = Favicon;
+                Favicon = img;
+                old?.Dispose();
+                _host.TabChanged(this);
+            }
+            catch { }
+        };
+
+        core.NewWindowRequested += async (_, e) =>
+        {
+            // Open links/popups in a new tab. Handing the new tab's CoreWebView2 back keeps
+            // window.opener working, which sign-in popups rely on.
+            var deferral = e.GetDeferral();
+            try
+            {
+                var tab = await _host.TabPopupAsync(this);
+                if (tab.WebView?.CoreWebView2 != null)
+                    e.NewWindow = tab.WebView.CoreWebView2;
+                e.Handled = true;
+            }
+            catch
+            {
+                e.Handled = true;
+                if (!string.IsNullOrWhiteSpace(e.Uri)) core.Navigate(e.Uri);
+            }
+            finally { deferral.Complete(); }
+        };
+
+        core.StatusBarTextChanged += (_, _) => _host.TabStatus(this, core.StatusBarText ?? "");
+
+        core.WebMessageReceived += (_, e) =>
+        {
+            // Only the built-in start page may talk to the browser...
+            if (IsHomeUrl(e.Source))
+            {
+                try { _host.TabWebMessage(this, e.WebMessageAsJson); } catch { }
+            }
+            // ...apart from YouTube's one request: "click the ad's Skip button for me".
+            else if (_blockYouTube && IsYouTubeHost(e.Source) && e.WebMessageAsJson == "{\"wt\":\"yt-skip\"}")
+                _ = ClickYouTubeSkipAsync(core);
+        };
+
+        core.DownloadStarting += (_, e) => _host.TabDownload(this, e.DownloadOperation);
+
+        core.ContainsFullScreenElementChanged += (_, _) => _host.TabChanged(this);
+
+        // window.close() from a popup (e.g. a finished sign-in window) closes its tab
+        core.WindowCloseRequested += (_, _) => _host.TabCloseRequested(this);
+    }
+
+    /// <summary>The password keychain: the engine offers to save passwords and fills saved ones in.</summary>
+    public static bool SavePasswords = true;
+
+    public void ApplyPasswordSaving()
+    {
+        try
+        {
+            if (WebView?.CoreWebView2 is not { } core) return;
+            core.Settings.IsPasswordAutosaveEnabled = SavePasswords;
+            core.Settings.IsGeneralAutofillEnabled = SavePasswords;
+        }
+        catch { }
+    }
+
+    private static void ApplySettings(CoreWebView2 core)
+    {
+        var s = core.Settings;
+        s.IsStatusBarEnabled = false;
+        s.AreDefaultScriptDialogsEnabled = true;
+        s.IsWebMessageEnabled = true; // used only by the start page (checked by origin)
+        s.AreDevToolsEnabled = true;
+        s.IsSwipeNavigationEnabled = true;
+        s.IsPasswordAutosaveEnabled = SavePasswords;
+        s.IsGeneralAutofillEnabled = SavePasswords;
+        s.IsZoomControlEnabled = true;
+        s.AreBrowserAcceleratorKeysEnabled = true;
+        try { s.IsReputationCheckingRequired = false; } catch { }
+    }
+
+    public void ConfigureResourceBlocking(bool blockAds, bool blockImages, bool blockMedia, bool blockYouTube)
+    {
+        UpdateBlocking(blockAds, blockImages, blockMedia, blockYouTube);
+        if (WebView?.CoreWebView2 == null || _filterRegistered) return;
+        _filterRegistered = true;
+
+        var core = WebView.CoreWebView2;
+        core.WebResourceRequested += (_, e) =>
+        {
+            var uri = e.Request.Uri ?? string.Empty;
+            if (IsHomeUrl(uri)) return;
+            if (ShouldBlock(uri, e.ResourceContext))
+                e.Response = core.Environment.CreateWebResourceResponse(Stream.Null, 403, "Blocked", "Content-Type: text/plain");
+        };
+        SyncFilters();
+    }
+
+    // Only requests that match one of these patterns are sent to WebResourceRequested. Everything
+    // else (page loads, video chunks, ...) goes straight through without a round trip to this app.
+    private readonly HashSet<(string Pattern, CoreWebView2WebResourceContext Context)> _filters = new();
+
+    private void SyncFilters()
+    {
+        var core = WebView?.CoreWebView2;
+        if (core == null || !_filterRegistered) return;
+        var want = new HashSet<(string, CoreWebView2WebResourceContext)>();
+        if (_blockAds) foreach (var p in AdBlockList.FilterPatterns()) want.Add((p, CoreWebView2WebResourceContext.All));
+        if (_blockYouTube) foreach (var m in YouTubeAdMarkers) want.Add(("*" + m + "*", CoreWebView2WebResourceContext.All));
+        if (_blockImages) want.Add(("*", CoreWebView2WebResourceContext.Image));
+        if (_blockMedia) want.Add(("*", CoreWebView2WebResourceContext.Media));
+        try
+        {
+            foreach (var f in _filters.Except(want).ToList())
+            {
+                core.RemoveWebResourceRequestedFilter(f.Item1, f.Item2);
+                _filters.Remove(f);
+            }
+            foreach (var f in want.Except(_filters).ToList())
+            {
+                core.AddWebResourceRequestedFilter(f.Item1, f.Item2);
+                _filters.Add(f);
+            }
+        }
+        catch { }
+    }
+
+    public void UpdateBlocking(bool blockAds, bool blockImages, bool blockMedia, bool blockYouTube)
+    {
+        _blockAds = blockAds;
+        _blockImages = blockImages;
+        _blockMedia = blockMedia;
+        _blockYouTube = blockYouTube;
+        SyncFilters();
+        _ = SyncYouTubeScriptAsync();
+    }
+
+    private bool ShouldBlock(string uri, CoreWebView2WebResourceContext context)
+    {
+        if (_blockImages && context == CoreWebView2WebResourceContext.Image) return true;
+        if (_blockMedia && context == CoreWebView2WebResourceContext.Media) return true;
+        if (_blockYouTube && IsYouTubeAd(uri)) return true;
+        return _blockAds && AdBlockList.IsBlocked(uri);
+    }
+
+    // ---- YouTube ad blocking ----
+    // Network part: YouTube's ad and ad-tracking endpoints. Page part: web/inject/youtube-adblock.js,
+    // which skips ads as they start (see the note at the top of that file for why it doesn't
+    // remove them from YouTube's data) and asks for a real click on "Skip" (ClickYouTubeSkipAsync).
+    private bool _blockYouTube;
+    private string? _ytScriptId;
+    private bool _ytScriptBusy, _ytScriptDirty;
+
+    private static readonly string[] YouTubeAdMarkers =
+    [
+        "youtube.com/api/stats/ads", "youtube.com/pagead/", "youtube.com/ptracking",
+        "youtube.com/get_midroll_info", "youtube.com/youtubei/v1/player/ad_break",
+        "youtube.com/pcs/activeview", "youtube.com/api/stats/atr",
+        "googleads.g.doubleclick.net", "static.doubleclick.net", "imasdk.googleapis.com",
+        "googlesyndication.com", "/pagead/viewthroughconversion"
+    ];
+
+    private static bool IsYouTubeAd(string uri)
+    {
+        var lower = uri.ToLowerInvariant();
+        foreach (var m in YouTubeAdMarkers) if (lower.Contains(m)) return true;
+        return false;
+    }
+
+    private static bool IsYouTubeHost(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == "https" &&
+        (u.Host == "youtube.com" || u.Host.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase));
+
+    private DateTime _lastSkipClick;
+
+    /// <summary>
+    /// YouTube ignores clicks made by page scripts on its Skip button, so the browser clicks it
+    /// itself (a real mouse click at the button's position). Only ever clicks the Skip button.
+    /// </summary>
+    private async Task ClickYouTubeSkipAsync(CoreWebView2 core)
+    {
+        if ((DateTime.UtcNow - _lastSkipClick).TotalMilliseconds < 350) return;
+        _lastSkipClick = DateTime.UtcNow;
+        try
+        {
+            var pos = await core.ExecuteScriptAsync(
+                "(() => { const p = document.querySelector('#movie_player'); if (!p || !p.classList.contains('ad-showing')) return null;" +
+                " const b = [...document.querySelectorAll('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-slot button')]" +
+                ".find(e => e.getClientRects().length); if (!b) return null; const r = b.getBoundingClientRect();" +
+                " return [r.left + r.width / 2, r.top + r.height / 2]; })()");
+            using var doc = System.Text.Json.JsonDocument.Parse(pos);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) return;
+            double x = doc.RootElement[0].GetDouble(), y = doc.RootElement[1].GetDouble();
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (var type in new[] { "mouseMoved", "mousePressed", "mouseReleased" })
+                await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                    string.Format(inv, "{{\"type\":\"{0}\",\"x\":{1},\"y\":{2},\"button\":\"left\",\"clickCount\":1}}", type, x, y));
+        }
+        catch { }
+    }
+
+    private static string? _ytScript;
+    private static string? YouTubeScript
+    {
+        get
+        {
+            if (_ytScript != null) return _ytScript;
+            try
+            {
+                var p = Path.Combine(AppContext.BaseDirectory, "web", "inject", "youtube-adblock.js");
+                if (File.Exists(p)) _ytScript = File.ReadAllText(p);
+            }
+            catch { }
+            return _ytScript;
+        }
+    }
+
+    /// <summary>Adds or removes the YouTube script; it takes effect on the next page load.</summary>
+    private async Task SyncYouTubeScriptAsync()
+    {
+        var core = WebView?.CoreWebView2;
+        if (core == null) return;
+        if (_ytScriptBusy) { _ytScriptDirty = true; return; } // the running call picks the change up
+        _ytScriptBusy = true;
+        try
+        {
+            do
+            {
+                _ytScriptDirty = false;
+                bool want = _blockYouTube;
+                if (want && _ytScriptId == null && YouTubeScript is { } js)
+                    _ytScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(js);
+                else if (!want && _ytScriptId != null)
+                {
+                    core.RemoveScriptToExecuteOnDocumentCreated(_ytScriptId);
+                    _ytScriptId = null;
+                }
+            } while (_ytScriptDirty); // a toggle happened while we were busy
+        }
+        catch { }
+        finally { _ytScriptBusy = false; }
+    }
+
+    // ---- background tabs ----
+    // A tab that isn't showing first drops its caches (memory target "Low"), then a minute later is
+    // frozen (scripts and timers paused, like Edge's sleeping tabs). It wakes instantly when shown.
+    // Tabs playing sound and chat / call / music sites are never frozen so they keep notifying.
+    private CancellationTokenSource? _bgCts;
+
+    private static readonly string[] StayAwakeHosts =
+    [
+        "discord.com", "web.whatsapp.com", "web.telegram.org", "messages.google.com", "mail.google.com",
+        "outlook.live.com", "outlook.office.com", "outlook.office365.com", "app.slack.com",
+        "teams.microsoft.com", "teams.live.com", "meet.google.com", "zoom.us", "music.youtube.com",
+        "open.spotify.com", "music.apple.com", "soundcloud.com", "twitch.tv", "messenger.com",
+    ];
+
+    /// <summary>True when the tab should keep running in the background (sound, chat, calls, music).</summary>
+    public bool ShouldStayAwake
+    {
+        get
+        {
+            try { if (WebView?.CoreWebView2?.IsDocumentPlayingAudio == true) return true; } catch { }
+            if (!Uri.TryCreate(Url, UriKind.Absolute, out var u)) return false;
+            foreach (var h in StayAwakeHosts)
+                if (u.Host.Equals(h, StringComparison.OrdinalIgnoreCase) || u.Host.EndsWith("." + h, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+    }
+
+    public void SetForeground(bool foreground)
+    {
+        _bgCts?.Cancel();
+        _bgCts = null;
+        var core = WebView?.CoreWebView2;
+        if (core == null) return;
+        try
+        {
+            // Hiding the parent panel isn't enough: WebView2 only counts itself hidden (and lets the
+            // page be frozen) when the control itself is hidden.
+            WebView!.Visible = foreground;
+            if (foreground)
+            {
+                core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+                if (core.IsSuspended) { core.Resume(); Trace($"wake (frozen) {Url}"); }
+            }
+            else
+            {
+                Trace($"to background {Url}");
+                _bgCts = new CancellationTokenSource();
+                _ = BackgroundAsync(core, _bgCts.Token);
+            }
+        }
+        catch { }
+    }
+
+    private async Task BackgroundAsync(CoreWebView2 core, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), ct); // quick tab flips cost nothing
+            if (!ShouldStayAwake) core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            await Task.Delay(TimeSpan.FromSeconds(50), ct);
+            if (!ShouldStayAwake && !IsLoading)
+            {
+                bool ok = await core.TrySuspendAsync();
+                Trace($"freeze {Url}: {ok}");
+            }
+            else Trace($"stay awake {Url} (loading={IsLoading})");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Trace($"freeze failed {Url}: {ex.InnerException?.Message ?? ex.Message}"); }
+    }
+
+    private static void Trace(string msg)
+    {
+        var dir = Environment.GetEnvironmentVariable("WHITETIDE_TRACE");
+        if (string.IsNullOrEmpty(dir)) return;
+        try { File.AppendAllText(Path.Combine(dir, "whitetide-trace.log"), $"{DateTime.Now:HH:mm:ss} {msg}" + Environment.NewLine); } catch { }
+    }
+
+    public void Navigate(string input, string searchTemplate)
+    {
+        var target = NormalizeInput(input, searchTemplate);
+        if (WebView?.CoreWebView2 == null) { _suspendedUrl = target; return; }
+        Url = target;
+        WebView.CoreWebView2.Navigate(target);
+    }
+
+    public static string NormalizeInput(string input, string searchTemplate)
+    {
+        var text = (input ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(text)) return HomeUrl;
+
+        bool hasScheme = text.Contains("://", StringComparison.Ordinal) ||
+                         text.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
+                         text.StartsWith("edge:", StringComparison.OrdinalIgnoreCase);
+        bool looksLikeHost = !text.Contains(' ') &&
+                             (text.Contains('.') || text.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                              text.StartsWith("localhost:", StringComparison.OrdinalIgnoreCase));
+
+        if (hasScheme) return text;
+        if (looksLikeHost) return "https://" + text;
+        if (string.IsNullOrWhiteSpace(searchTemplate)) searchTemplate = "https://duckduckgo.com/?q=";
+        return searchTemplate + Uri.EscapeDataString(text);
+    }
+
+    public void GoBack() { if (WebView?.CoreWebView2?.CanGoBack == true) WebView.CoreWebView2.GoBack(); }
+    public void GoForward() { if (WebView?.CoreWebView2?.CanGoForward == true) WebView.CoreWebView2.GoForward(); }
+    public void Reload() { WebView?.CoreWebView2?.Reload(); }
+    public void Stop() { WebView?.CoreWebView2?.Stop(); }
+    public void OpenDevTools() { WebView?.CoreWebView2?.OpenDevToolsWindow(); }
+
+    public bool CanGoBack => WebView?.CoreWebView2?.CanGoBack == true;
+    public bool CanGoForward => WebView?.CoreWebView2?.CanGoForward == true;
+
+    public void PostJson(string json)
+    {
+        try { WebView?.CoreWebView2?.PostWebMessageAsJson(json); } catch { }
+    }
+
+    /// <summary>
+    /// Suspends the tab by disposing the WebView2 control. This releases the
+    /// renderer/GPU/utility processes for this tab, which is the main memory win.
+    /// </summary>
+    public void Suspend()
+    {
+        if (IsSuspended || WebView == null) return;
+        _bgCts?.Cancel();
+        _bgCts = null;
+        _suspendedUrl = Url;
+        IsSuspended = true;
+        IsLoading = false;
+        _isInitialized = false;
+        _filterRegistered = false;
+        _filters.Clear();
+        _ytScriptId = null;
+        try
+        {
+            var wv = WebView;
+            WebView = null;
+            View.Controls.Remove(wv);
+            wv.Dispose();
+        }
+        catch { }
+        _host.TabChanged(this);
+    }
+
+    public async Task ResumeAsync()
+    {
+        if (!IsSuspended) return;
+        IsSuspended = false;
+        Trace($"wake (discarded) {_suspendedUrl}");
+        await InitializeAsync();
+        ConfigureResourceBlocking(_blockAds, _blockImages, _blockMedia, _blockYouTube);
+        if (WebView?.CoreWebView2 != null)
+        {
+            Url = _suspendedUrl;
+            WebView.CoreWebView2.Navigate(_suspendedUrl);
+        }
+        _host.TabChanged(this);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (WebView != null)
+            {
+                var wv = WebView;
+                WebView = null;
+                View.Controls.Remove(wv);
+                wv.Dispose();
+            }
+            Favicon?.Dispose();
+            View.Dispose();
+        }
+        catch { }
+    }
+}
