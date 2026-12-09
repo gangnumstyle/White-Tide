@@ -44,8 +44,10 @@ Write-Host "Building White Tide $Version (was $current)..." -ForegroundColor Cya
 # ---- build ----
 $out = Join-Path $root 'publish-sc'
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+# Not compressed inside the exe: a compressed single-file app has to unpack itself into memory on every
+# start (~70 MB more RAM). The update zip and the installer are compressed anyway.
 dotnet publish $proj -c Release -r win-x64 --self-contained true `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o $out
+    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=false -o $out
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 
 # ---- package ----

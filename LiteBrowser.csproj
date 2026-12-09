@@ -17,7 +17,7 @@
     <!-- Controls are built in code, never in the designer -->
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
     <!-- Bumped automatically by publish-update.ps1 -->
-    <Version>1.1.10</Version>
+    <Version>1.1.11</Version>
     <!-- Where the in-app updater looks for update.json (a folder or an http(s) URL). Can be changed in Settings.
          Default: the newest GitHub release. Build with -p:UpdateFeed=<folder> to test updates locally. -->
     <UpdateFeed Condition="'$(UpdateFeed)' == ''">https://github.com/gangnumstyle/White-Tide/releases/latest/download/update.json</UpdateFeed>
