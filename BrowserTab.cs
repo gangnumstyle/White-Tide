@@ -14,6 +14,8 @@ public interface ITabHost
     void TabDownload(BrowserTab tab, CoreWebView2DownloadOperation op);
     Task<BrowserTab> TabPopupAsync(BrowserTab opener);
     void TabCloseRequested(BrowserTab tab);
+    /// <summary>A shortcut key (Ctrl+L, Ctrl+T, ...) pressed while the page has focus. True if the browser used it.</summary>
+    bool TabShortcut(BrowserTab tab, Keys keyData);
 }
 
 /// <summary>
@@ -77,6 +79,10 @@ public sealed class BrowserTab : IDisposable
     private void WireEvents(WebView2 webView)
     {
         var core = webView.CoreWebView2;
+        webView.KeyDown += (_, e) =>
+        {
+            if (_host.TabShortcut(this, e.KeyData)) { e.Handled = true; e.SuppressKeyPress = true; }
+        };
 
         core.DocumentTitleChanged += (_, _) =>
         {

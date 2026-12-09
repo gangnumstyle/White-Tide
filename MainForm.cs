@@ -113,12 +113,17 @@ public sealed class MainForm : Form, ITabHost
         _btnUpdate.Click += async (_, _) => await UpdateButtonAsync();
         _btnSuspend.Click += (_, _) => SuspendOtherTabs();
         _btnMenu.Click += (_, _) => ShowMenu();
-        _address.Submitted += async text =>
+        _address.Submitted += async (text, search) =>
         {
             if (Current == null) await NewTabAsync(null);
-            Current?.Navigate(text, S.SearchEngine);
+            var engine = string.IsNullOrWhiteSpace(S.SearchEngine) ? "https://duckduckgo.com/?q=" : S.SearchEngine;
+            Current?.Navigate(search ? engine + Uri.EscapeDataString(text.Trim()) : text, S.SearchEngine);
             Current?.WebView?.Focus();
         };
+        _address.SuggestionProvider = text => AddressSuggestions.Build(text, _store.History, _store.Bookmarks.Concat(_store.Favorites));
+        Move += (_, _) => _address.HideSuggestions();
+        Resize += (_, _) => _address.HideSuggestions();
+        Deactivate += (_, _) => _address.HideSuggestions();
 
         _memTimer = new System.Windows.Forms.Timer { Interval = 3000 };
         _memTimer.Tick += (_, _) => UpdateMemoryLabel();
@@ -1121,7 +1126,26 @@ public sealed class MainForm : Form, ITabHost
         menu.Show(at, ToolStripDropDownDirection.BelowLeft);
     }
 
-    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData) =>
+        HandleShortcut(keyData) || base.ProcessCmdKey(ref msg, keyData);
+
+    /// <summary>Shortcut keys pressed while a web page has focus (the page's engine passes them here).</summary>
+    public bool TabShortcut(BrowserTab tab, Keys keyData) => keyData != Keys.Escape && HandleShortcut(keyData);
+
+    private Keys _lastShortcut;
+    private long _lastShortcutAt;
+
+    private bool HandleShortcut(Keys keyData)
+    {
+        // The same key press can arrive from the page and from the window; act on it once.
+        long now = System.Environment.TickCount64;
+        if (keyData == _lastShortcut && now - _lastShortcutAt < 10) return true;
+        bool handled = RunShortcut(keyData);
+        if (handled) { _lastShortcut = keyData; _lastShortcutAt = now; }
+        return handled;
+    }
+
+    private bool RunShortcut(Keys keyData)
     {
         switch (keyData)
         {
@@ -1151,7 +1175,7 @@ public sealed class MainForm : Form, ITabHost
             if (key == Keys.D9) { SelectTab(_tabs.Count - 1); return true; }
         }
         if (keyData == Keys.Escape && !_address.IsEditing && Current?.IsLoading == true) { Current.Stop(); return true; }
-        return base.ProcessCmdKey(ref msg, keyData);
+        return false;
     }
 
     private void SetStatus(string text, bool sticky = false)

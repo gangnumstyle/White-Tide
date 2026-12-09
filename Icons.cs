@@ -5,7 +5,7 @@ namespace LiteBrowser;
 public enum IconKind
 {
     Back, Forward, Reload, Stop, Home, Star, StarFilled, Download, Update, Moon, Menu,
-    Search, Plus, Close, Minimize, Maximize, Restore
+    Search, Plus, Close, Minimize, Maximize, Restore, History
 }
 
 /// <summary>
@@ -110,6 +110,10 @@ public static class Icons
             case IconKind.Search:
                 g.DrawEllipse(pen, R(4, 4, 12, 12));
                 g.DrawLine(pen, P(14.5f, 14.5f), P(20, 20));
+                break;
+            case IconKind.History:
+                g.DrawEllipse(pen, R(4, 4, 16, 16));
+                g.DrawLines(pen, new[] { P(12, 7.5f), P(12, 12), P(15, 14) });
                 break;
             case IconKind.Plus:
                 g.DrawLine(pen, P(12, 5), P(12, 19));

@@ -73,7 +73,17 @@ public sealed class AddressBar : Control
     private readonly TextBox _box;
     private string _committed = "";
 
-    public event Action<string>? Submitted;
+    /// <summary>Text to open. The flag is true when the user picked "Search the web" for it.</summary>
+    public event Action<string, bool>? Submitted;
+
+    /// <summary>Supplies the inline completion and dropdown rows for what has been typed.</summary>
+    public Func<string, (string? Inline, List<Suggestion> Items)>? SuggestionProvider { get; set; }
+
+    private SuggestionPopup? _popup;
+    private string _typed = "";          // what the user typed, without the inline completion
+    private bool _completeNext;          // the last change was a typed character, so complete it
+    private bool _settingText;           // our own change to the text, not the user's
+    private bool _arrowed;               // the user moved through the rows with the arrow keys
 
     public AddressBar()
     {
@@ -90,25 +100,116 @@ public sealed class AddressBar : Control
         Controls.Add(_box);
         _box.HandleCreated += (_, _) => SendMessage(_box.Handle, EM_SETCUEBANNER, (IntPtr)1, "Search or enter address...");
         _box.GotFocus += (_, _) => { Invalidate(); BeginInvoke(() => _box.SelectAll()); };
-        _box.LostFocus += (_, _) => Invalidate();
+        _box.LostFocus += (_, _) => { Invalidate(); BeginInvoke(() => { if (!_box.Focused) HideSuggestions(); }); };
+        _box.KeyPress += (_, e) => { if (!char.IsControl(e.KeyChar)) _completeNext = true; };
+        _box.TextChanged += (_, _) => OnUserTyped();
         _box.KeyDown += (_, e) =>
         {
+            bool open = _popup is { Visible: true } && _popup.Items.Count > 0;
             if (e.KeyCode == Keys.Enter)
             {
                 e.SuppressKeyPress = true;
-                Submitted?.Invoke(_box.Text);
+                if (open && _arrowed && _popup!.Selected >= 0) Pick(_popup.Selected);
+                else { HideSuggestions(); Submitted?.Invoke(_box.Text, false); }
             }
             else if (e.KeyCode == Keys.Escape)
             {
                 e.SuppressKeyPress = true;
-                _box.Text = _committed;
-                _box.SelectAll();
+                if (open)
+                {
+                    HideSuggestions();
+                    SetText(_typed, _typed.Length); // drop the inline completion
+                }
+                else
+                {
+                    SetText(_committed, 0);
+                    _box.SelectAll();
+                }
+            }
+            else if (open && (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up))
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                int n = _popup!.Items.Count;
+                int i = _popup.Selected + (e.KeyCode == Keys.Down ? 1 : -1);
+                if (i >= n) i = 0;
+                if (i < 0) i = n - 1;
+                _popup.Select(i);
+                _arrowed = true;
+                var it = _popup.Items[i];
+                SetText(it.Kind == SuggestionKind.Search ? _typed : it.Text, -1);
             }
         };
         Cursor = Cursors.IBeam;
     }
 
     public bool IsEditing => _box.Focused;
+
+    private void SetText(string text, int selectFrom)
+    {
+        _settingText = true;
+        try
+        {
+            _box.Text = text;
+            if (selectFrom < 0 || selectFrom >= text.Length) _box.Select(text.Length, 0);
+            else _box.Select(selectFrom, text.Length - selectFrom);
+        }
+        finally { _settingText = false; }
+    }
+
+    private void OnUserTyped()
+    {
+        bool complete = _completeNext;
+        _completeNext = false;
+        if (_settingText || !_box.Focused) return;
+        _arrowed = false;
+        _typed = _box.Text;
+        if (SuggestionProvider == null || _typed.Trim().Length == 0) { HideSuggestions(); return; }
+
+        var (inline, items) = SuggestionProvider(_typed);
+        bool atEnd = _box.SelectionStart == _typed.Length;
+        if (complete && atEnd && inline != null && inline.Length > _typed.Length &&
+            inline.StartsWith(_typed, StringComparison.OrdinalIgnoreCase))
+            SetText(_typed + inline[_typed.Length..], _typed.Length); // "git" -> "git[hub.com]"
+        ShowSuggestions(items);
+    }
+
+    private void ShowSuggestions(List<Suggestion> items)
+    {
+        if (items.Count == 0) { HideSuggestions(); return; }
+        if (_popup == null || _popup.IsDisposed)
+        {
+            _popup = new SuggestionPopup();
+            _popup.Picked += Pick;
+        }
+        float k = DeviceDpi / 96f;
+        _popup.UiScale = k;
+        _popup.SetItems(items, 0);
+        var pt = PointToScreen(new Point(0, Height + (int)(4 * k)));
+        _popup.SetBounds(pt.X, pt.Y, Width, _popup.HeightFor(items.Count));
+        if (!_popup.Visible)
+        {
+            var owner = FindForm();
+            if (owner != null && _popup.Owner != owner) _popup.Owner = owner;
+            _popup.Show();
+        }
+    }
+
+    public void HideSuggestions()
+    {
+        if (_popup is { Visible: true }) _popup.Hide();
+        _arrowed = false;
+    }
+
+    private void Pick(int index)
+    {
+        if (_popup == null || index < 0 || index >= _popup.Items.Count) return;
+        var it = _popup.Items[index];
+        HideSuggestions();
+        bool search = it.Kind == SuggestionKind.Search;
+        SetText(search ? _typed : it.Text, -1);
+        Submitted?.Invoke(search ? _typed : it.Text, search);
+    }
 
     /// <summary>Show the page URL, unless the user is typing.</summary>
     public void SetUrl(string text)
