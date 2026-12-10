@@ -7,6 +7,8 @@
 // 2) when a video ad starts it is muted, hidden and fast-forwarded to its end,
 // 3) when YouTube shows its "Skip" button, White Tide clicks it for real (YouTube ignores
 //    clicks made by page scripts) by asking the browser with a "yt-skip" message.
+// Shorts are different: ad Shorts arrive as entries in the list of upcoming Shorts, so those
+// entries are taken out of that list (4), and any ad Short that still shows up is skipped (5).
 (() => {
   if (!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) return;
   if (window.__whiteTideYtAdblock) return;
@@ -35,6 +37,66 @@
   if (document.documentElement) addStyle();
   else document.addEventListener('DOMContentLoaded', addStyle, { once: true });
 
+  // ---------- 4. take ad Shorts out of the list of upcoming Shorts ----------
+  // Only the Shorts list is changed (not a video's own data, see above), and only when it has ads.
+  const isAdEntry = (entry) => {
+    const ep = entry && entry.command && entry.command.reelWatchEndpoint;
+    if (ep && ep.adClientParams && (ep.adClientParams.isAd === true || ep.adClientParams.isAd === 'true')) return true;
+    return !!(entry && (entry.adSlotRenderer || entry.reelAdRenderer));
+  };
+  const pruneShortsList = (text) => {
+    if (!/"(isAd|adSlotRenderer|reelAdRenderer)"/.test(text)) return null;
+    let data;
+    try { data = JSON.parse(text); } catch { return null; }
+    if (!data || !Array.isArray(data.entries)) return null;
+    const kept = data.entries.filter(e => !isAdEntry(e));
+    if (kept.length === data.entries.length) return null;
+    data.entries = kept;
+    return JSON.stringify(data);
+  };
+  const isShortsList = (url) => typeof url === 'string' && url.includes('/youtubei/v1/reel/reel_watch_sequence');
+  const origFetch = window.fetch;
+  if (typeof origFetch === 'function') {
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url);
+      const p = origFetch.apply(this, arguments);
+      if (!isShortsList(url)) return p;
+      return p.then(async (res) => {
+        try {
+          if (!res.ok) return res;
+          const pruned = pruneShortsList(await res.clone().text());
+          if (pruned == null) return res;
+          return new Response(pruned, { status: res.status, statusText: res.statusText, headers: res.headers });
+        } catch { return res; }
+      });
+    };
+  }
+
+  // ---------- 5. an ad Short on screen anyway: mute it and go to the next Short ----------
+  const adShortSelector = 'ytd-ad-slot-renderer, ad-slot-renderer, ad-badge-view-model, ad-avatar-lockup-view-model, ' +
+    'ad-button-view-model, ytd-reel-player-overlay-renderer ytd-ad-slot-renderer';
+  let lastShortSkip = 0;
+  const shortsTick = () => {
+    if (!location.pathname.startsWith('/shorts')) return;
+    const active = document.querySelector('.reel-video-in-sequence-new ytd-reel-video-renderer-cow, ytd-reel-video-renderer[is-active]');
+    const item = active && (active.closest('.reel-video-in-sequence-new') || active);
+    if (!item) return;
+    let ad = !!item.querySelector(adShortSelector);
+    if (!ad) {
+      for (const b of item.querySelectorAll('badge-shape, .badge-shape-wiz__text, .yt-badge-shape__text, span')) {
+        if (b.children.length === 0 && b.textContent.trim() === 'Sponsored' && b.getClientRects().length) { ad = true; break; }
+      }
+    }
+    if (!ad) return;
+    const v = item.querySelector('video') || document.querySelector('#shorts-player video');
+    if (v) v.muted = true;
+    const now = Date.now();
+    if (now - lastShortSkip < 1200) return;
+    lastShortSkip = now;
+    const next = document.querySelector('#navigation-button-down button');
+    if (next) next.click();
+  };
+
   // ---------- 2 + 3. skip ads ----------
   const skipSelectors = '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-slot button';
   const host = window.chrome && window.chrome.webview;
@@ -42,6 +104,7 @@
   let lastSkipAsk = 0;
 
   const tick = () => {
+    shortsTick();
     const player = document.querySelector('#movie_player, .html5-video-player');
     const video = player && player.querySelector('video');
     if (!video) return;
