@@ -20,6 +20,7 @@ public sealed class MainForm : Form, ITabHost
 
     // ---- state ----
     private readonly DataStore _store = new();
+    private Toast? _toast;
     private readonly List<BrowserTab> _tabs = new();
     private readonly Dictionary<BrowserTab, DateTime> _lastActive = new();
     private int _selected = -1;
@@ -124,6 +125,8 @@ public sealed class MainForm : Form, ITabHost
         Move += (_, _) => _address.HideSuggestions();
         Resize += (_, _) => _address.HideSuggestions();
         Deactivate += (_, _) => _address.HideSuggestions();
+        Move += (_, _) => _toast?.HideNow();
+        Resize += (_, _) => _toast?.HideNow();
 
         _memTimer = new System.Windows.Forms.Timer { Interval = 3000 };
         _memTimer.Tick += (_, _) => UpdateMemoryLabel();
@@ -485,6 +488,21 @@ public sealed class MainForm : Form, ITabHost
         SetStatus(added ? "Bookmarked: " + tab.Title : "Bookmark removed.");
         SyncUi();
         BroadcastSoon();
+        ShowBookmarkToast(added, tab);
+    }
+
+    /// <summary>A short "Bookmarked" bubble under the star, so Ctrl+D visibly did something.</summary>
+    private void ShowBookmarkToast(bool added, BrowserTab tab)
+    {
+        string site;
+        try { site = new Uri(tab.Url).Host; if (site.StartsWith("www.")) site = site[4..]; }
+        catch { site = tab.Url; }
+        string title = string.IsNullOrWhiteSpace(tab.Title) ? site : tab.Title;
+        _toast ??= new Toast();
+        if (added)
+            _toast.ShowUnder(_btnStar, IconKind.StarFilled, Theme.Gold, "Bookmarked " + site, title);
+        else
+            _toast.ShowUnder(_btnStar, IconKind.Star, Theme.TextMuted, "Bookmark removed", site);
     }
 
     // =====================================================================
