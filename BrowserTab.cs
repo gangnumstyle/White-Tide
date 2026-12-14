@@ -16,6 +16,8 @@ public interface ITabHost
     void TabCloseRequested(BrowserTab tab);
     /// <summary>A shortcut key (Ctrl+L, Ctrl+T, ...) pressed while the page has focus. True if the browser used it.</summary>
     bool TabShortcut(BrowserTab tab, Keys keyData);
+    /// <summary>A program or script file (.exe, .msi, ...) is about to download. True to keep it.</summary>
+    bool TabConfirmRiskyDownload(BrowserTab tab, string fileName, string site);
 }
 
 /// <summary>
@@ -183,6 +185,32 @@ public sealed class BrowserTab : IDisposable
 
         core.DownloadStarting += (_, e) => _host.TabDownload(this, e.DownloadOperation);
 
+        // Program files (.exe, .msi, ...) from a site you haven't visited before are blocked by the
+        // engine with no way to keep them. Ask instead, like other browsers' "Keep" button.
+        try
+        {
+            core.SaveFileSecurityCheckStarting += (_, e) =>
+            {
+                string ext = (e.FileExtension ?? "").TrimStart('.').ToLowerInvariant();
+                if (!RiskyExtensions.Contains(ext)) return; // ordinary files: the engine's normal rules
+                var deferral = e.GetDeferral();
+                string file = Path.GetFileName(e.FilePath ?? "") is { Length: > 0 } f ? f : "file." + ext;
+                string site = e.DocumentOriginUri ?? "";
+                try { if (Uri.TryCreate(site, UriKind.Absolute, out var u) && u.Host.Length > 0) site = u.Host; } catch { }
+                webView.BeginInvoke(() =>
+                {
+                    try
+                    {
+                        if (_host.TabConfirmRiskyDownload(this, file, site)) e.SuppressDefaultPolicy = true;
+                        else e.CancelSave = true;
+                    }
+                    catch { e.CancelSave = true; }
+                    finally { deferral.Complete(); }
+                });
+            };
+        }
+        catch { } // older engine without this event: its own rules apply
+
         core.ContainsFullScreenElementChanged += (_, _) => _host.TabChanged(this);
 
         // window.close() from a popup (e.g. a finished sign-in window) closes its tab
@@ -202,6 +230,14 @@ public sealed class BrowserTab : IDisposable
         }
         catch { }
     }
+
+    /// <summary>File types that can run code on the PC; downloading one asks first.</summary>
+    private static readonly HashSet<string> RiskyExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "bat", "cmd", "com", "scr", "pif",
+        "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "jar", "dll", "sys", "reg", "lnk", "url",
+        "cpl", "msc", "msp", "application", "gadget", "inf", "scf", "settingcontent-ms", "library-ms", "iso", "img", "vhd", "vhdx"
+    };
 
     private static void ApplySettings(CoreWebView2 core)
     {

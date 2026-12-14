@@ -31,6 +31,8 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
+; refresh Explorer after registering White Tide as a browser
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -56,8 +58,39 @@ Source: "{#Src}\MicrosoftEdgeWebView2Setup.exe"; DestDir: "{tmp}"; Flags: delete
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\whitetide.ico"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\whitetide.ico"; Tasks: desktopicon
 
+[Registry]
+; Register White Tide with Windows as a web browser so it is listed in
+; Settings > Apps > Default apps. Windows does not let an installer make itself
+; the default; the user picks it there (see the [Run] checkbox below).
+; HKA = HKCU for a per-user install, HKLM if run as admin.
+Root: HKA; Subkey: "Software\Classes\WhiteTideHTML"; ValueType: string; ValueName: ""; ValueData: "White Tide HTML Document"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\WhiteTideHTML\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"
+Root: HKA; Subkey: "Software\Classes\WhiteTideHTML\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Classes\WhiteTideHTML\Application"; ValueType: string; ValueName: "ApplicationCompany"; ValueData: "{#MyAppPublisher}"
+Root: HKA; Subkey: "Software\Classes\WhiteTideHTML\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Classes\WhiteTideHTML\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"""
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "White Tide web browser"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities\StartMenu"; ValueType: string; ValueName: "StartMenuInternet"; ValueData: "WhiteTide"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "WhiteTideHTML"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "WhiteTideHTML"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "WhiteTideHTML"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "WhiteTideHTML"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities\FileAssociations"; ValueType: string; ValueName: ".shtml"; ValueData: "WhiteTideHTML"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xhtml"; ValueData: "WhiteTideHTML"
+
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "Software\Clients\StartMenuInternet\WhiteTide\Capabilities"; Flags: uninsdeletevalue
+
 [Run]
 Filename: "{tmp}\MicrosoftEdgeWebView2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installing Microsoft Edge WebView2 Runtime (required)..."; Check: NeedsWebView2; Flags: waituntilterminated
+; Finish-page checkbox: opens Settings on White Tide's Default apps page, where
+; the user clicks "Set default". Only shown when White Tide isn't already the default.
+Filename: "ms-settings:defaultapps?registeredAppUser=White%20Tide"; Description: "Make {#MyAppName} my default browser"; Flags: shellexec nowait postinstall skipifsilent; Check: NotDefaultBrowser
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 ; after a silent update started from inside the browser, reopen it
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: WizardSilent
@@ -70,4 +103,12 @@ begin
   Result := not (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version)
     or RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version)
     or RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version));
+end;
+
+function NotDefaultBrowser(): Boolean;
+var
+  ProgId: string;
+begin
+  Result := not (RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice', 'ProgId', ProgId)
+    and (ProgId = 'WhiteTideHTML'));
 end;

@@ -1166,6 +1166,16 @@ public sealed class MainForm : Form, ITabHost
     /// <summary>Shortcut keys pressed while a web page has focus (the page's engine passes them here).</summary>
     public bool TabShortcut(BrowserTab tab, Keys keyData) => keyData != Keys.Escape && HandleShortcut(keyData);
 
+    public bool TabConfirmRiskyDownload(BrowserTab tab, string fileName, string site)
+    {
+        string from = string.IsNullOrEmpty(site) ? "" : " from " + site;
+        return MessageBox.Show(this,
+            $"{fileName} is a program{from}.\n\n" +
+            "Programs can make changes to your PC. Only keep it if you trust where it came from.\n\n" +
+            "Keep this file?",
+            "Download a program?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
     private Keys _lastShortcut;
     private long _lastShortcutAt;
 
