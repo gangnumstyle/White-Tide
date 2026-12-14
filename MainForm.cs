@@ -31,6 +31,15 @@ public sealed class MainForm : Form, ITabHost
     private string _updateStatus = "idle"; // idle | checking | available | uptodate | error | installing
     private string _updateMessage = "";
     private bool _updateBusy;
+    /// <summary>When updates were last checked (System.Environment.TickCount64). Starts at launch: the start check covers that.</summary>
+    private long _lastUpdateCheckAt = System.Environment.TickCount64;
+    /// <summary>
+    /// Opening a new tab checks again once this much time has passed, so people who leave White Tide
+    /// open still hear about updates, without any timer running in the background.
+    /// WHITETIDE_UPDATE_RECHECK_MINUTES overrides it for testing.
+    /// </summary>
+    private static readonly long UpdateRecheckMs =
+        (long)TimeSpan.FromMinutes(double.TryParse(System.Environment.GetEnvironmentVariable("WHITETIDE_UPDATE_RECHECK_MINUTES"), out var m) && m > 0 ? m : 6 * 60).TotalMilliseconds;
 
     private bool _fullscreen;
     private FormWindowState _preFullscreenState;
@@ -347,7 +356,19 @@ public sealed class MainForm : Form, ITabHost
     // Tabs
     // =====================================================================
 
-    private Task<BrowserTab> NewTabAsync(string? url = BrowserTab.HomeUrl) => CreateTabAsync(url, _tabs.Count, activate: true);
+    private Task<BrowserTab> NewTabAsync(string? url = BrowserTab.HomeUrl)
+    {
+        CheckForUpdatesIfDue();
+        return CreateTabAsync(url, _tabs.Count, activate: true);
+    }
+
+    /// <summary>Quietly checks for an update if automatic checks are on and the last check was long enough ago.</summary>
+    private void CheckForUpdatesIfDue()
+    {
+        if (!S.CheckUpdatesOnStart || _updateBusy || _pendingUpdate != null) return;
+        if (System.Environment.TickCount64 - _lastUpdateCheckAt < UpdateRecheckMs) return;
+        _ = CheckForUpdatesAsync(manual: false);
+    }
 
     private async Task<BrowserTab> CreateTabAsync(string? url, int index, bool activate)
     {
@@ -1060,6 +1081,7 @@ public sealed class MainForm : Form, ITabHost
     {
         if (_updateBusy) return;
         _updateBusy = true;
+        _lastUpdateCheckAt = System.Environment.TickCount64;
         _updateStatus = "checking";
         _updateMessage = "Checking for updates...";
         if (manual) SetStatus(_updateMessage, sticky: true);
