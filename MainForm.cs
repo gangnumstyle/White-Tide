@@ -62,6 +62,7 @@ public sealed class MainForm : Form, ITabHost
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size((int)(1280 * K), (int)(820 * K));
         MinimumSize = new Size((int)(520 * K), (int)(360 * K));
+        WindowState = FormWindowState.Maximized; // open filling the screen; Restore goes back to the size above
         DoubleBuffered = true;
 
         _strip = new TabStrip { Dock = DockStyle.Top, Height = (int)(42 * K) };
