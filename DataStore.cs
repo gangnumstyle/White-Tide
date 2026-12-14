@@ -19,6 +19,8 @@ public sealed class AppSettings
     /// <summary>Folder path or http(s) URL of update.json. Empty = built-in default.</summary>
     public string UpdateFeed { get; set; } = "";
     public bool CheckUpdatesOnStart { get; set; } = true;
+    /// <summary>The one-time "Make White Tide your default browser?" question has been shown.</summary>
+    public bool AskedDefaultBrowser { get; set; }
 }
 
 public sealed class LinkItem

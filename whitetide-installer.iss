@@ -107,8 +107,13 @@ end;
 
 function NotDefaultBrowser(): Boolean;
 var
-  ProgId: string;
+  Key, ProgId: string;
 begin
-  Result := not (RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice', 'ProgId', ProgId)
-    and (ProgId = 'WhiteTideHTML'));
+  // Newer Windows 11 builds keep the choice in UserChoiceLatest\ProgId; older ones in UserChoice.
+  Key := 'Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\';
+  if not RegQueryStringValue(HKCU, Key + 'UserChoiceLatest\ProgId', 'ProgId', ProgId) then
+    if not RegQueryStringValue(HKCU, Key + 'UserChoiceLatest', 'ProgId', ProgId) then
+      if not RegQueryStringValue(HKCU, Key + 'UserChoice', 'ProgId', ProgId) then
+        ProgId := '';
+  Result := ProgId <> 'WhiteTideHTML';
 end;

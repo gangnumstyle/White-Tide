@@ -295,11 +295,32 @@ public sealed class MainForm : Form, ITabHost
 
         if (_justUpdated) SetStatus($"White Tide was updated to v{Updater.CurrentVersion}.", sticky: true);
 
+        AskDefaultBrowserOnce();
+
         if (S.CheckUpdatesOnStart)
         {
             await Task.Delay(4000);
             await CheckForUpdatesAsync(manual: false);
         }
+    }
+
+    /// <summary>
+    /// Asks once, ever, whether to make White Tide the default browser. Skipped for dev/test builds
+    /// and when it already is the default. Windows only lets the user set it, so Yes opens Settings.
+    /// </summary>
+    private void AskDefaultBrowserOnce()
+    {
+        if (S.AskedDefaultBrowser || !DefaultBrowser.IsInstalledCopy) return;
+        try { if (DefaultBrowser.IsDefault()) return; } catch { return; }
+        S.AskedDefaultBrowser = true;
+        _store.MarkDirty("settings");
+
+        var answer = MessageBox.Show(this,
+            "Make White Tide your default browser?\n\n" +
+            "Links you open from other apps will open in White Tide.\n\n" +
+            "Windows will open Settings: click \"Set default\" at the top of the page.",
+            "White Tide", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
+        if (answer == DialogResult.Yes) DefaultBrowser.OpenSettings();
     }
 
     private async Task<CoreWebView2Environment> CreateEnvironmentAsync()

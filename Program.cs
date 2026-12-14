@@ -18,6 +18,8 @@ static class Program
         // Imported passwords / form entries are written into the engine's own store while the
         // engine isn't running, i.e. right here, before the window (and engine) start.
         Keychain.ApplyPendingAtStartup();
+        // List White Tide in Settings > Default apps (also for people who only update in-app).
+        try { DefaultBrowser.RegisterIfInstalled(); } catch { }
 
         ApplicationConfiguration.Initialize();
         // A link passed on the command line (e.g. WhiteTide.exe https://example.com) opens in the first tab.
