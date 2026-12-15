@@ -42,6 +42,19 @@ public sealed class BrowserTab : IDisposable
     public bool IsLoading { get; private set; }
     public bool IsSuspended { get; private set; }
     public bool IsHome => IsHomeUrl(Url);
+    /// <summary>The page is making sound (also true while muted).</summary>
+    public bool IsPlayingAudio { get; private set; }
+    /// <summary>This tab's sound is muted. Kept across sleep/wake.</summary>
+    public bool IsMuted { get; private set; }
+    /// <summary>Show the speaker icon on the tab: it's playing sound, or it's muted.</summary>
+    public bool ShowsAudioIcon => IsPlayingAudio || IsMuted;
+
+    public void ToggleMute()
+    {
+        IsMuted = !IsMuted;
+        try { if (WebView?.CoreWebView2 != null) WebView.CoreWebView2.IsMuted = IsMuted; } catch { }
+        _host.TabChanged(this);
+    }
 
     public static bool IsHomeUrl(string? url) =>
         url != null && url.StartsWith(HomeOrigin, StringComparison.OrdinalIgnoreCase);
@@ -74,6 +87,9 @@ public sealed class BrowserTab : IDisposable
         var core = webView.CoreWebView2;
         core.SetVirtualHostNameToFolderMapping(HomeHost, Path.Combine(AppContext.BaseDirectory, "web"),
             CoreWebView2HostResourceAccessKind.DenyCors);
+        if (IsMuted) core.IsMuted = true; // a muted tab stays muted after waking from sleep
+        if (PopoutScript is { } popout)
+            try { await core.AddScriptToExecuteOnDocumentCreatedAsync(popout); } catch { }
         WireEvents(webView);
         ApplySettings(core);
     }
@@ -89,6 +105,19 @@ public sealed class BrowserTab : IDisposable
         core.DocumentTitleChanged += (_, _) =>
         {
             Title = string.IsNullOrWhiteSpace(core.DocumentTitle) ? "New Tab" : core.DocumentTitle;
+            _host.TabChanged(this);
+        };
+
+        core.IsDocumentPlayingAudioChanged += (_, _) =>
+        {
+            IsPlayingAudio = core.IsDocumentPlayingAudio;
+            _host.TabChanged(this);
+        };
+
+        core.IsMutedChanged += (_, _) =>
+        {
+            if (IsMuted == core.IsMuted) return;
+            IsMuted = core.IsMuted;
             _host.TabChanged(this);
         };
 
@@ -374,6 +403,23 @@ public sealed class BrowserTab : IDisposable
         catch { }
     }
 
+    // "Pop out" button on videos (picture in picture, sound on): web/inject/video-popout.js.
+    private static string? _popoutScript;
+    private static string? PopoutScript
+    {
+        get
+        {
+            if (_popoutScript != null) return _popoutScript;
+            try
+            {
+                var p = Path.Combine(AppContext.BaseDirectory, "web", "inject", "video-popout.js");
+                if (File.Exists(p)) _popoutScript = File.ReadAllText(p);
+            }
+            catch { }
+            return _popoutScript;
+        }
+    }
+
     private static string? _ytScript;
     private static string? YouTubeScript
     {
@@ -547,6 +593,7 @@ public sealed class BrowserTab : IDisposable
         _suspendedUrl = Url;
         IsSuspended = true;
         IsLoading = false;
+        IsPlayingAudio = false;
         _isInitialized = false;
         _filterRegistered = false;
         _filters.Clear();

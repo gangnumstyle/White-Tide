@@ -265,15 +265,17 @@ public sealed class TabStrip : Control
 
     private readonly System.Windows.Forms.Timer _spin = new() { Interval = 50 };
     private float _spinAngle;
-    private int _hoverTab = -1, _hoverClose = -1;
+    private int _hoverTab = -1, _hoverClose = -1, _hoverAudio = -1;
     private string? _hoverSys; // "new", "min", "max", "close"
     private string? _downSys;
+    private readonly ToolTip _tip = new() { InitialDelay = 400, ShowAlways = true };
 
     public IReadOnlyList<BrowserTab> Tabs { get; set; } = Array.Empty<BrowserTab>();
     public int SelectedIndex { get; set; } = -1;
 
     public event Action<int>? TabClicked;
     public event Action<int>? TabCloseClicked;
+    public event Action<int>? TabMuteClicked;
     public event Action? NewTabClicked;
 
     public TabStrip()
@@ -324,6 +326,16 @@ public sealed class TabStrip : Control
         return new Rectangle(tab.Right - sz - (int)(8 * K), tab.Top + (tab.Height - sz) / 2, sz, sz);
     }
 
+    /// <summary>Speaker icon spot, just left of the close button (fixed, so it doesn't move on hover).</summary>
+    private Rectangle AudioRect(Rectangle tab)
+    {
+        var cr = CloseRect(tab);
+        return new Rectangle(cr.Left - cr.Width - (int)(2 * K), cr.Top, cr.Width, cr.Height);
+    }
+
+    private bool AudioHit(int i, Rectangle tab, Point p) =>
+        i < Tabs.Count && Tabs[i].ShowsAudioIcon && AudioRect(tab).Contains(p);
+
     /// <summary>True when the point is on something clickable (not draggable caption).</summary>
     public bool IsInteractive(Point p)
     {
@@ -352,20 +364,23 @@ public sealed class TabStrip : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         var (tabs, add) = ComputeLayout();
-        int ht = -1, hc = -1;
+        int ht = -1, hc = -1, ha = -1;
         for (int i = 0; i < tabs.Count; i++)
         {
             if (!tabs[i].Contains(e.Location)) continue;
             ht = i;
             if (CloseRect(tabs[i]).Contains(e.Location)) hc = i;
+            else if (AudioHit(i, tabs[i], e.Location)) ha = i;
         }
         string? hs = add.Contains(e.Location) ? "new"
             : SysRect(0).Contains(e.Location) ? "min"
             : SysRect(1).Contains(e.Location) ? "max"
             : SysRect(2).Contains(e.Location) ? "close" : null;
-        if (ht != _hoverTab || hc != _hoverClose || hs != _hoverSys)
+        if (ha != _hoverAudio)
+            _tip.SetToolTip(this, ha < 0 ? null : Tabs[ha].IsMuted ? "Unmute tab" : "Mute tab");
+        if (ht != _hoverTab || hc != _hoverClose || ha != _hoverAudio || hs != _hoverSys)
         {
-            _hoverTab = ht; _hoverClose = hc; _hoverSys = hs;
+            _hoverTab = ht; _hoverClose = hc; _hoverAudio = ha; _hoverSys = hs;
             Invalidate();
         }
         base.OnMouseMove(e);
@@ -373,7 +388,8 @@ public sealed class TabStrip : Control
 
     protected override void OnMouseLeave(EventArgs e)
     {
-        _hoverTab = _hoverClose = -1; _hoverSys = null; _downSys = null;
+        _hoverTab = _hoverClose = _hoverAudio = -1; _hoverSys = null; _downSys = null;
+        _tip.SetToolTip(this, null);
         Invalidate();
         base.OnMouseLeave(e);
     }
@@ -386,7 +402,7 @@ public sealed class TabStrip : Control
             _downSys = _hoverSys;
             for (int i = 0; i < tabs.Count; i++)
             {
-                if (tabs[i].Contains(e.Location) && !CloseRect(tabs[i]).Contains(e.Location))
+                if (tabs[i].Contains(e.Location) && !CloseRect(tabs[i]).Contains(e.Location) && !AudioHit(i, tabs[i], e.Location))
                 {
                     TabClicked?.Invoke(i);
                     break;
@@ -411,7 +427,16 @@ public sealed class TabStrip : Control
             string? down = _downSys;
             _downSys = null;
             for (int i = 0; i < tabs.Count; i++)
+            {
                 if (CloseRect(tabs[i]).Contains(e.Location)) { TabCloseClicked?.Invoke(i); return; }
+                if (AudioHit(i, tabs[i], e.Location))
+                {
+                    TabMuteClicked?.Invoke(i);
+                    _tip.SetToolTip(this, i < Tabs.Count && Tabs[i].IsMuted ? "Unmute tab" : "Mute tab");
+                    Invalidate();
+                    return;
+                }
+            }
             if (down == "new" && add.Contains(e.Location)) NewTabClicked?.Invoke();
             else if (down == "min" && form != null) form.WindowState = FormWindowState.Minimized;
             else if (down == "max" && form != null)
@@ -467,7 +492,8 @@ public sealed class TabStrip : Control
             // Icon: spinner while loading, else favicon / logo
             float isz = 16 * k;
             var ir = new RectangleF(r.X + 12 * k, r.Y + (r.Height - isz) / 2f, isz, isz);
-            if (tab.IsLoading)
+            if (tab.ShowsAudioIcon && AudioRect(r).Left < ir.Right) { } // tab too narrow: the speaker takes the icon's place
+            else if (tab.IsLoading)
             {
                 using var pen = new Pen(Theme.Accent, 2f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round };
                 g.DrawArc(pen, ir.X + 1.5f * k, ir.Y + 1.5f * k, ir.Width - 3 * k, ir.Height - 3 * k, _spinAngle, 270);
@@ -493,6 +519,19 @@ public sealed class TabStrip : Control
             var cr = CloseRect(r);
             int textLeft = (int)(ir.Right + 8 * k);
             int textRight = showClose ? cr.Left - (int)(4 * k) : r.Right - (int)(8 * k);
+            if (tab.ShowsAudioIcon)
+            {
+                var ar = AudioRect(r);
+                textRight = Math.Min(textRight, ar.Left - (int)(2 * k));
+                if (_hoverAudio == i)
+                {
+                    using var hb = new SolidBrush(Theme.Pressed);
+                    g.FillEllipse(hb, ar);
+                }
+                Icons.Draw(g, tab.IsMuted ? IconKind.SpeakerMuted : IconKind.Speaker,
+                    RectangleF.Inflate(ar, -3 * k, -3 * k),
+                    tab.IsMuted ? Theme.TextMuted : (active ? Theme.Text : Theme.Icon));
+            }
             string title = tab.IsSuspended ? "💤 " + tab.Title : tab.Title;
             TextRenderer.DrawText(g, title, titleFont,
                 new Rectangle(textLeft, r.Y, Math.Max(0, textRight - textLeft), r.Height),

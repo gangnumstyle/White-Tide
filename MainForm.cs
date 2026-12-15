@@ -68,6 +68,7 @@ public sealed class MainForm : Form, ITabHost
         _strip = new TabStrip { Dock = DockStyle.Top, Height = (int)(42 * K) };
         _strip.TabClicked += i => SelectTab(i);
         _strip.TabCloseClicked += i => { if (i < _tabs.Count) CloseTab(_tabs[i]); };
+        _strip.TabMuteClicked += i => { if (i < _tabs.Count) _tabs[i].ToggleMute(); };
         _strip.NewTabClicked += () => _ = NewTabAsync();
 
         _toolbar = new Panel { Dock = DockStyle.Top, Height = (int)(48 * K), BackColor = Theme.Toolbar };

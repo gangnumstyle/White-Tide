@@ -5,7 +5,7 @@ namespace LiteBrowser;
 public enum IconKind
 {
     Back, Forward, Reload, Stop, Home, Star, StarFilled, Download, Update, Moon, Menu,
-    Search, Plus, Close, Minimize, Maximize, Restore, History
+    Search, Plus, Close, Minimize, Maximize, Restore, History, Speaker, SpeakerMuted
 }
 
 /// <summary>
@@ -129,6 +129,25 @@ public static class Icons
                 using (var rp = Theme.RoundRect(R(5.5f, 8.5f, 10, 10), 1.5f * s)) g.DrawPath(pen, rp);
                 g.DrawLines(pen, new[] { P(8.5f, 5.5f), P(18.5f, 5.5f), P(18.5f, 15.5f) });
                 break;
+            case IconKind.Speaker:
+            case IconKind.SpeakerMuted:
+            {
+                // Speaker body, then sound waves (playing) or a cross (muted).
+                var body = new[] { P(3.5f, 9), P(7.5f, 9), P(12.5f, 4.5f), P(12.5f, 19.5f), P(7.5f, 15), P(3.5f, 15) };
+                g.FillPolygon(brush, body);
+                g.DrawPolygon(pen, body);
+                if (kind == IconKind.Speaker)
+                {
+                    g.DrawArc(pen, R(10.5f, 8.5f, 7, 7), -50, 100);
+                    g.DrawArc(pen, R(9, 5, 12, 14), -50, 100);
+                }
+                else
+                {
+                    g.DrawLine(pen, P(16, 9), P(21, 14.5f));
+                    g.DrawLine(pen, P(21, 9), P(16, 14.5f));
+                }
+                break;
+            }
         }
 
         g.Restore(state);
