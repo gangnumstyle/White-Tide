@@ -5,6 +5,23 @@
 // Built without innerHTML or <style> tags so sites with strict security rules (Twitch, YouTube)
 // still show it.
 (() => {
+  // Remember every video/audio player the page starts, including ones never put on the page
+  // (e.g. `new Audio()`), so the browser can tell a quiet moment from the sound having stopped
+  // and keep the tab's speaker icon showing (BrowserTab.MediaPlayingScript reads this).
+  if (!window.__wtMedia && window.HTMLMediaElement && window.WeakRef) {
+    const refs = new Set(), known = new WeakSet();
+    Object.defineProperty(window, '__wtMedia', { value: refs });
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (!known.has(this)) {
+        known.add(this);
+        if (refs.size > 64) for (const r of refs) if (!r.deref()) refs.delete(r);
+        refs.add(new WeakRef(this));
+      }
+      return play.apply(this, arguments);
+    };
+  }
+
   if (window.__whiteTidePopout || !document.pictureInPictureEnabled) return;
   window.__whiteTidePopout = true;
 

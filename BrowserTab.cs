@@ -42,8 +42,79 @@ public sealed class BrowserTab : IDisposable
     public bool IsLoading { get; private set; }
     public bool IsSuspended { get; private set; }
     public bool IsHome => IsHomeUrl(Url);
-    /// <summary>The page is making sound (also true while muted).</summary>
+    /// <summary>
+    /// The page is playing sound (also true while muted). Stays true through quiet moments while a
+    /// video or song is still playing: WebView2 alone reports "not audible" after a second or two of silence.
+    /// </summary>
     public bool IsPlayingAudio { get; private set; }
+    private System.Windows.Forms.Timer? _quietCheck;
+
+    // Any video/audio still playing with sound on: those on the page, plus the ones
+    // web/inject/video-popout.js saw start (window.__wtMedia), which may not be on the page.
+    private const string MediaPlayingScript =
+        "(() => { try { const on = m => !!m && !m.paused && !m.ended && !m.muted && m.volume > 0 && m.readyState > 2;" +
+        " if ([...document.querySelectorAll('video,audio')].some(on)) return true;" +
+        " for (const r of (window.__wtMedia || [])) if (on(r.deref())) return true;" +
+        " return false; } catch { return false; } })()";
+
+    private void OnAudibleChanged(CoreWebView2 core)
+    {
+        bool audible;
+        try { audible = core.IsDocumentPlayingAudio; } catch { return; }
+        Trace($"audible={audible} {Url}");
+        if (audible)
+        {
+            _quietCheck?.Stop();
+            if (!IsPlayingAudio) { IsPlayingAudio = true; _host.TabChanged(this); }
+            return;
+        }
+        if (!IsPlayingAudio) return;
+        // Gone quiet: keep the icon while a video/song is still playing; check again every few seconds.
+        _quietCheck ??= CreateQuietCheck();
+        _quietCheck.Stop();
+        _quietCheck.Start();
+        _ = CheckStillPlayingAsync();
+    }
+
+    private System.Windows.Forms.Timer CreateQuietCheck()
+    {
+        var t = new System.Windows.Forms.Timer { Interval = 4000 };
+        t.Tick += (_, _) => _ = CheckStillPlayingAsync();
+        return t;
+    }
+
+    private bool _checkingQuiet;
+
+    private async Task CheckStillPlayingAsync()
+    {
+        if (_checkingQuiet) return;
+        _checkingQuiet = true;
+        try
+        {
+            var core = WebView?.CoreWebView2;
+            bool playing = false;
+            if (core != null)
+            {
+                if (core.IsDocumentPlayingAudio) { _quietCheck?.Stop(); return; } // sound came back
+                if (core.IsSuspended) return; // frozen in the background: nothing is playing anyway, decide later
+                var result = await core.ExecuteScriptAsync(MediaPlayingScript);
+                playing = result == "true";
+                Trace($"quiet check: media playing={result} {Url}");
+                if (core.IsDocumentPlayingAudio) { _quietCheck?.Stop(); return; }
+            }
+            if (!playing)
+            {
+                _quietCheck?.Stop();
+                if (IsPlayingAudio) { IsPlayingAudio = false; _host.TabChanged(this); }
+            }
+        }
+        catch
+        {
+            _quietCheck?.Stop();
+            if (IsPlayingAudio) { IsPlayingAudio = false; _host.TabChanged(this); }
+        }
+        finally { _checkingQuiet = false; }
+    }
     /// <summary>This tab's sound is muted. Kept across sleep/wake.</summary>
     public bool IsMuted { get; private set; }
     /// <summary>Show the speaker icon on the tab: it's playing sound, or it's muted.</summary>
@@ -110,8 +181,7 @@ public sealed class BrowserTab : IDisposable
 
         core.IsDocumentPlayingAudioChanged += (_, _) =>
         {
-            IsPlayingAudio = core.IsDocumentPlayingAudio;
-            _host.TabChanged(this);
+            OnAudibleChanged(core);
         };
 
         core.IsMutedChanged += (_, _) =>
@@ -481,6 +551,8 @@ public sealed class BrowserTab : IDisposable
     {
         get
         {
+            // IsPlayingAudio also covers quiet moments in a still-playing video, so a quiet stream isn't frozen.
+            if (IsPlayingAudio) return true;
             try { if (WebView?.CoreWebView2?.IsDocumentPlayingAudio == true) return true; } catch { }
             if (!Uri.TryCreate(Url, UriKind.Absolute, out var u)) return false;
             foreach (var h in StayAwakeHosts)
@@ -594,6 +666,7 @@ public sealed class BrowserTab : IDisposable
         IsSuspended = true;
         IsLoading = false;
         IsPlayingAudio = false;
+        _quietCheck?.Stop();
         _isInitialized = false;
         _filterRegistered = false;
         _filters.Clear();
@@ -635,6 +708,8 @@ public sealed class BrowserTab : IDisposable
                 View.Controls.Remove(wv);
                 wv.Dispose();
             }
+            _quietCheck?.Dispose();
+            _quietCheck = null;
             Favicon?.Dispose();
             View.Dispose();
         }
