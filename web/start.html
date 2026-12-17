@@ -485,7 +485,8 @@
         <div class="phead"><h2>Extensions</h2><div class="grow"></div><button class="btn primary" id="extAdd">Load unpacked extension</button></div>
         <div class="pbody">
           <p class="note">White Tide can run Chrome and Edge extensions that work without a toolbar popup, for example content blockers such as uBlock Origin Lite.
-            Download and unzip the extension, then choose the folder that contains <b>manifest.json</b>. Reload open pages after adding one.</p>
+            To add one, open its page on <b>Microsoft Edge Add-ons</b> or the <b>Chrome Web Store</b> and click <b>Add to White Tide</b> in the bottom-right corner.
+            You can also load an unzipped extension folder (the one that contains <b>manifest.json</b>). Reload open pages after adding one.</p>
           <div id="extErr" class="err"></div>
           <div id="extList"></div>
         </div>
@@ -841,7 +842,7 @@
     $('extErr').textContent = extensions.error || '';
     const box = $('extList');
     box.replaceChildren();
-    if (!extensions.items.length) { box.append(empty('No extensions', 'Load an unpacked extension folder to add one.')); return; }
+    if (!extensions.items.length) { box.append(empty('No extensions', 'Add one from Microsoft Edge Add-ons or the Chrome Web Store, or load an unpacked folder.')); return; }
     for (const x of extensions.items) {
       const sw = el('label', { class: 'switch', title: x.enabled ? 'Turn off' : 'Turn on' },
         el('input', { type: 'checkbox', checked: x.enabled ? 'checked' : null, onchange: ev => send({ type: 'toggleExtension', id: x.id, enabled: ev.target.checked }) }),

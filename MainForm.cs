@@ -307,6 +307,7 @@ public sealed class MainForm : Form, ITabHost
         if (_justUpdated) SetStatus($"White Tide was updated to v{Updater.CurrentVersion}.", sticky: true);
 
         AskDefaultBrowserOnce();
+        _ = Task.Run(ExtensionStore.CleanUpLeftovers); // half-finished store installs
 
         if (S.CheckUpdatesOnStart)
         {
@@ -1050,7 +1051,11 @@ public sealed class MainForm : Form, ITabHost
             var profile = AnyProfile() ?? throw new InvalidOperationException("No open tab.");
             var ext = (await profile.GetBrowserExtensionsAsync()).FirstOrDefault(x => x.Id == id)
                       ?? throw new InvalidOperationException("Extension not found.");
-            if (remove) await ext.RemoveAsync();
+            if (remove)
+            {
+                await ext.RemoveAsync();
+                ExtensionStore.DeleteInstalled(id); // its files, if it came from a store
+            }
             else await ext.EnableAsync(enable);
         }
         catch (Exception ex) { error = ex.Message; }
@@ -1210,6 +1215,76 @@ public sealed class MainForm : Form, ITabHost
 
     /// <summary>Shortcut keys pressed while a web page has focus (the page's engine passes them here).</summary>
     public bool TabShortcut(BrowserTab tab, Keys keyData) => keyData != Keys.Escape && HandleShortcut(keyData);
+
+    // ---- installing extensions from the Edge Add-ons / Chrome Web Store pages ----
+    private bool _installingExtension;
+
+    public void TabInstallExtension(BrowserTab tab, ExtensionStore.Store store, string id) =>
+        _ = InstallFromStoreAsync(tab, store, id);
+
+    private async Task InstallFromStoreAsync(BrowserTab tab, ExtensionStore.Store store, string id)
+    {
+        if (_installingExtension) { tab.PostStoreStatus("Already adding an extension, one moment..."); return; }
+        _installingExtension = true;
+        ExtensionStore.Downloaded? d = null;
+        string storeName = ExtensionStore.StoreName(store);
+        try
+        {
+            var profile = tab.WebView?.CoreWebView2?.Profile ?? AnyProfile()
+                          ?? throw new InvalidOperationException("No open tab.");
+            SetStatus($"Downloading extension from {storeName}...");
+            d = await ExtensionStore.DownloadAsync(store, id, Environment.BrowserVersionString);
+            var existing = (await profile.GetBrowserExtensionsAsync()).FirstOrDefault(x => x.Id == id);
+
+            string access = d.AllSites ? "read and change your data on all websites"
+                : d.Sites.Count > 0 ? "read and change your data on " + DescribeSites(d.Sites)
+                : "";
+            string text = $"Add \"{d.Name}\" to White Tide?\n\nFrom: {storeName}" +
+                          (d.Version.Length > 0 ? $"\nVersion: {d.Version}" : "") +
+                          (access.Length > 0 ? $"\n\nIt can {access}." : "") +
+                          (existing != null ? "\n\nIt's already added. This replaces it with the store's current version." : "") +
+                          "\n\nOnly add extensions you trust. Some extensions need Edge or Chrome features " +
+                          "White Tide doesn't have (toolbar pop-ups, the sidebar) and may only partly work.";
+            SetStatus("");
+            if (MessageBox.Show(this, text, "Add extension", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button1) != DialogResult.Yes)
+            {
+                tab.PostStoreStatus("Not added.");
+                return;
+            }
+
+            if (existing != null) await existing.RemoveAsync();
+            string folder = ExtensionStore.Commit(d);
+            d = null; // now the live copy: don't discard it below
+            var ext = await profile.AddBrowserExtensionAsync(folder);
+            SetStatus($"Added extension: {ext.Name}. Reload pages to use it.");
+            tab.PostStoreStatus("Added. Reload open pages to use it. Manage it in Menu > Extensions.", done: true);
+        }
+        catch (Exception ex)
+        {
+            string msg = ex is HttpRequestException ? "couldn't download it (" + ex.Message + ")" : ex.Message;
+            SetStatus("Couldn't add extension: " + msg);
+            tab.PostStoreStatus("Couldn't add it: " + msg);
+        }
+        finally
+        {
+            if (d != null) ExtensionStore.Discard(d);
+            _installingExtension = false;
+        }
+    }
+
+    /// <summary>"amazon.com, walmart.com and 12 more sites" from match patterns like "*://*.amazon.com/*".</summary>
+    private static string DescribeSites(List<string> patterns)
+    {
+        var hosts = patterns
+            .Select(p => { int s = p.IndexOf("://", StringComparison.Ordinal); var h = s < 0 ? p : p[(s + 3)..]; int e = h.IndexOf('/'); return (e < 0 ? h : h[..e]).TrimStart('*', '.'); })
+            .Where(h => h.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (hosts.Count == 0) return "some websites";
+        if (hosts.Count <= 4) return string.Join(", ", hosts);
+        return string.Join(", ", hosts.Take(3)) + $" and {hosts.Count - 3} more sites";
+    }
 
     public bool TabConfirmRiskyDownload(BrowserTab tab, string fileName, string site)
     {

@@ -18,6 +18,8 @@ public interface ITabHost
     bool TabShortcut(BrowserTab tab, Keys keyData);
     /// <summary>A program or script file (.exe, .msi, ...) is about to download. True to keep it.</summary>
     bool TabConfirmRiskyDownload(BrowserTab tab, string fileName, string site);
+    /// <summary>"Add to White Tide" was clicked on an extension's store page.</summary>
+    void TabInstallExtension(BrowserTab tab, ExtensionStore.Store store, string id);
 }
 
 /// <summary>
@@ -159,8 +161,9 @@ public sealed class BrowserTab : IDisposable
         core.SetVirtualHostNameToFolderMapping(HomeHost, Path.Combine(AppContext.BaseDirectory, "web"),
             CoreWebView2HostResourceAccessKind.DenyCors);
         if (IsMuted) core.IsMuted = true; // a muted tab stays muted after waking from sleep
-        if (PopoutScript is { } popout)
-            try { await core.AddScriptToExecuteOnDocumentCreatedAsync(popout); } catch { }
+        foreach (var script in new[] { PopoutScript, StoreScript })
+            if (script != null)
+                try { await core.AddScriptToExecuteOnDocumentCreatedAsync(script); } catch { }
         WireEvents(webView);
         ApplySettings(core);
     }
@@ -280,6 +283,10 @@ public sealed class BrowserTab : IDisposable
             // ...apart from YouTube's one request: "click the ad's Skip button for me".
             else if (_blockYouTube && IsYouTubeHost(e.Source) && e.WebMessageAsJson == "{\"wt\":\"yt-skip\"}")
                 _ = ClickYouTubeSkipAsync(core);
+            // ...and an extension store page's "Add to White Tide" button. Which extension comes from
+            // the page's own address, never from the message.
+            else if (e.WebMessageAsJson == "{\"wt\":\"store-install\"}" && ExtensionStore.ParseStorePage(e.Source) is { } item)
+                _host.TabInstallExtension(this, item.store, item.id);
         };
 
         core.DownloadStarting += (_, e) => _host.TabDownload(this, e.DownloadOperation);
@@ -473,22 +480,27 @@ public sealed class BrowserTab : IDisposable
         catch { }
     }
 
-    // "Pop out" button on videos (picture in picture, sound on): web/inject/video-popout.js.
-    private static string? _popoutScript;
-    private static string? PopoutScript
+    // Scripts added to every page (each returns at once where it has nothing to do):
+    // "Pop out" button on videos (web/inject/video-popout.js) and the "Add to White Tide" button on
+    // extension store pages (web/inject/store-install.js).
+    private static string? _popoutScript, _storeScript;
+    private static string? PopoutScript => _popoutScript ??= ReadInjectScript("video-popout.js");
+    private static string? StoreScript => _storeScript ??= ReadInjectScript("store-install.js");
+
+    private static string? ReadInjectScript(string name)
     {
-        get
+        try
         {
-            if (_popoutScript != null) return _popoutScript;
-            try
-            {
-                var p = Path.Combine(AppContext.BaseDirectory, "web", "inject", "video-popout.js");
-                if (File.Exists(p)) _popoutScript = File.ReadAllText(p);
-            }
-            catch { }
-            return _popoutScript;
+            var p = Path.Combine(AppContext.BaseDirectory, "web", "inject", name);
+            if (File.Exists(p)) return File.ReadAllText(p);
         }
+        catch { }
+        return null;
     }
+
+    /// <summary>Tells the store page's "Add to White Tide" button how the install went.</summary>
+    public void PostStoreStatus(string text, bool done = false) =>
+        PostJson(System.Text.Json.JsonSerializer.Serialize(new { wt = "store-install-status", text, done }));
 
     private static string? _ytScript;
     private static string? YouTubeScript
