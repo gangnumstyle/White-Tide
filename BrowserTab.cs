@@ -20,6 +20,8 @@ public interface ITabHost
     bool TabConfirmRiskyDownload(BrowserTab tab, string fileName, string site);
     /// <summary>"Add to White Tide" was clicked on an extension's store page.</summary>
     void TabInstallExtension(BrowserTab tab, ExtensionStore.Store store, string id);
+    /// <summary>The whole browser engine stopped (all tabs are blank until White Tide restarts).</summary>
+    void TabEngineStopped(BrowserTab tab);
 }
 
 /// <summary>
@@ -289,7 +291,13 @@ public sealed class BrowserTab : IDisposable
                 _host.TabInstallExtension(this, item.store, item.id);
         };
 
-        core.DownloadStarting += (_, e) => _host.TabDownload(this, e.DownloadOperation);
+        core.DownloadStarting += (_, e) =>
+        {
+            _downloads.Add(e.DownloadOperation);
+            _host.TabDownload(this, e.DownloadOperation);
+        };
+
+        core.ProcessFailed += (_, e) => OnProcessFailed(e);
 
         // Program files (.exe, .msi, ...) from a site you haven't visited before are blocked by the
         // engine with no way to keep them. Ask instead, like other browsers' "Keep" button.
@@ -558,11 +566,104 @@ public sealed class BrowserTab : IDisposable
         "open.spotify.com", "music.apple.com", "soundcloud.com", "twitch.tv", "messenger.com",
     ];
 
-    /// <summary>True when the tab should keep running in the background (sound, chat, calls, music).</summary>
+    // ---- downloads ----
+    // A download is reported through the tab that started it. When that tab's engine goes (closing
+    // the tab, or putting it to sleep), the file still downloads, but White Tide hears nothing more:
+    // the list stays stuck on "Downloading" and Pause/Resume/Cancel stop working. So a tab with a
+    // download running, or one that can still be resumed, never sleeps, and closing it only hides it
+    // until the download ends.
+    private readonly List<CoreWebView2DownloadOperation> _downloads = new();
+
+    /// <summary>Set on a tab opened only to retry a download: once the file starts, close it and select this tab.</summary>
+    public BrowserTab? ReturnAfterDownload { get; set; }
+
+    public bool KeepsDownloadsAlive
+    {
+        get
+        {
+            _downloads.RemoveAll(op => !Matters(op));
+            return _downloads.Count > 0;
+        }
+    }
+
+    private static bool Matters(CoreWebView2DownloadOperation op)
+    {
+        try
+        {
+            return op.State == CoreWebView2DownloadState.InProgress ||
+                   (op.State == CoreWebView2DownloadState.Interrupted && op.CanResume);
+        }
+        catch { return false; } // the engine is gone
+    }
+
+    /// <summary>Forget a download (its list entry was cleared), so the tab may sleep or go.</summary>
+    public void ForgetDownload(CoreWebView2DownloadOperation op) => _downloads.Remove(op);
+
+    /// <summary>
+    /// The tab was closed while downloading: keep its engine running out of sight until the
+    /// download ends. The page itself is unloaded so it doesn't play sound or use memory.
+    /// </summary>
+    public void Park()
+    {
+        IsParked = true;
+        _bgCts?.Cancel();
+        _bgCts = null;
+        _quietCheck?.Stop();
+        try
+        {
+            View.Visible = false;
+            if (WebView != null) WebView.Visible = false;
+            if (WebView?.CoreWebView2 is { } core)
+            {
+                core.IsMuted = true;
+                core.Navigate("about:blank"); // a running download carries on after the page goes
+            }
+        }
+        catch { }
+    }
+
+    public bool IsParked { get; private set; }
+
+    // ---- engine crashes ----
+    private long _lastRendererCrash;
+
+    private void OnProcessFailed(CoreWebView2ProcessFailedEventArgs e)
+    {
+        string what = $"{e.ProcessFailedKind} reason={e.Reason} exit={e.ExitCode}";
+        try { if (!string.IsNullOrEmpty(e.ProcessDescription)) what += $" ({e.ProcessDescription})"; } catch { }
+        CrashLog.Write($"Engine problem: {what} on {CrashLog.Site(Url)}");
+        if (IsParked) return;
+        switch (e.ProcessFailedKind)
+        {
+            case CoreWebView2ProcessFailedKind.BrowserProcessExited:
+                _host.TabEngineStopped(this);
+                break;
+            case CoreWebView2ProcessFailedKind.RenderProcessExited:
+                // The page crashed and is blank now. Reload it once; if it crashes again right away, don't loop.
+                long now = System.Environment.TickCount64;
+                bool again = now - _lastRendererCrash < 30_000;
+                _lastRendererCrash = now;
+                if (again) _host.TabStatus(this, "This page keeps crashing. Press F5 to try again.");
+                else
+                {
+                    _host.TabStatus(this, "This page crashed, so White Tide reloaded it.");
+                    try
+                    {
+                        if (WebView?.CoreWebView2 is { } core && (Url.StartsWith("http", StringComparison.OrdinalIgnoreCase) || IsHome))
+                            core.Navigate(Url);
+                    }
+                    catch { }
+                }
+                break;
+        }
+    }
+
+    /// <summary>True when the tab should keep running in the background (sound, chat, calls, music, downloads).</summary>
     public bool ShouldStayAwake
     {
         get
         {
+            if (KeepsDownloadsAlive) return true;
             // IsPlayingAudio also covers quiet moments in a still-playing video, so a quiet stream isn't frozen.
             if (IsPlayingAudio) return true;
             try { if (WebView?.CoreWebView2?.IsDocumentPlayingAudio == true) return true; } catch { }
@@ -672,6 +773,7 @@ public sealed class BrowserTab : IDisposable
     public void Suspend()
     {
         if (IsSuspended || WebView == null) return;
+        if (KeepsDownloadsAlive) return; // disposing the engine would lose track of the download
         _bgCts?.Cancel();
         _bgCts = null;
         _suspendedUrl = Url;

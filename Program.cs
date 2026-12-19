@@ -14,6 +14,14 @@ static class Program
         {
             try { using var old = Process.GetProcessById(pid); old.WaitForExit(15000); } catch { }
         }
+        // Crashes go to a small log (logs\white-tide.log) so there's something to look at afterwards.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => CrashLog.Write("Error (White Tide kept running)", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            CrashLog.Write("CRASH: White Tide closed because of an error", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) => { CrashLog.Write("Background error", e.Exception); e.SetObserved(); };
+        CrashLog.Write($"Started v{Updater.CurrentVersion}");
+
         Updater.CleanupOldFiles();
         // Imported passwords / form entries are written into the engine's own store while the
         // engine isn't running, i.e. right here, before the window (and engine) start.

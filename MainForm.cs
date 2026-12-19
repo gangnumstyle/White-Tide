@@ -154,7 +154,7 @@ public sealed class MainForm : Form, ITabHost
         _statusClearTimer.Tick += (_, _) => { _statusClearTimer.Stop(); _statusLabel.Text = ""; };
 
         Load += async (_, _) => await OnLoadedAsync();
-        FormClosing += (_, _) => Cleanup();
+        FormClosing += (_, e) => ConfirmClose(e);
         Resize += (_, _) => _strip.Invalidate();
     }
 
@@ -426,8 +426,18 @@ public sealed class MainForm : Form, ITabHost
         bool wasCurrent = tab == Current;
         _tabs.RemoveAt(idx);
         _lastActive.Remove(tab);
-        _content.Controls.Remove(tab.View);
-        tab.Dispose();
+        if (tab.KeepsDownloadsAlive)
+        {
+            // Closing the engine would lose track of the download: hide the tab until the download ends.
+            tab.Park();
+            _parked.Add(tab);
+            SetStatus("Tab closed. Its download carries on (see Downloads, Ctrl+J).");
+        }
+        else
+        {
+            _content.Controls.Remove(tab.View);
+            tab.Dispose();
+        }
 
         if (_tabs.Count == 0)
         {
@@ -445,7 +455,7 @@ public sealed class MainForm : Form, ITabHost
         int count = 0;
         foreach (var tab in _tabs)
         {
-            if (tab == Current || tab.IsSuspended || tab.WebView == null) continue;
+            if (tab == Current || tab.IsSuspended || tab.WebView == null || tab.KeepsDownloadsAlive) continue;
             try { if (tab.WebView.CoreWebView2?.IsDocumentPlayingAudio == true) continue; } catch { }
             tab.Suspend();
             count++;
@@ -591,7 +601,21 @@ public sealed class MainForm : Form, ITabHost
     {
         long total = (long)(op.TotalBytesToReceive ?? 0);
         var item = _store.AddDownload(op.Uri, op.ResultFilePath, total);
+        _downloadOps[item.Id] = (op, tab);
+        CrashLog.Write($"Download started: {Path.GetFileName(op.ResultFilePath)} from {CrashLog.Site(op.Uri)} ({TotalSize(total)})");
         SetStatus("Downloading " + Path.GetFileName(op.ResultFilePath) + "...");
+        // A tab opened just to retry a download: once the file is coming, close it and go back.
+        if (tab.ReturnAfterDownload is { } back)
+        {
+            tab.ReturnAfterDownload = null;
+            BeginInvoke(() =>
+            {
+                if (!_tabs.Contains(tab)) return;
+                CloseTab(tab);
+                int i = _tabs.IndexOf(back);
+                if (i >= 0) SelectTab(i);
+            });
+        }
         DateTime lastPush = DateTime.MinValue;
         op.BytesReceivedChanged += (_, _) =>
         {
@@ -613,14 +637,192 @@ public sealed class MainForm : Form, ITabHost
             };
             item.Path = op.ResultFilePath;
             item.Received = op.BytesReceived;
+            string name = Path.GetFileName(item.Path);
+            if (item.State == "interrupted")
+            {
+                var why = op.InterruptReason;
+                item.Reason = DescribeInterrupt(why);
+                try { item.CanResume = op.CanResume; } catch { item.CanResume = false; }
+                CrashLog.Write($"Download stopped: {name} from {CrashLog.Site(item.Url)} at {FormatSize(item.Received)} of {TotalSize(item.Total)}: {why}" +
+                               (item.CanResume ? " (can resume)" : ""));
+                SetStatus(why == CoreWebView2DownloadInterruptReason.UserPaused ? "Paused " + name
+                        : why == CoreWebView2DownloadInterruptReason.UserCanceled ? "Cancelled " + name
+                        : $"Download failed: {name} ({item.Reason})");
+            }
+            else
+            {
+                item.Reason = "";
+                item.CanResume = false;
+                if (item.State == "completed")
+                {
+                    CrashLog.Write($"Download finished: {name} ({FormatSize(item.Received)})");
+                    SetStatus("Downloaded " + name);
+                }
+            }
             _store.MarkDirty("downloads");
-            if (item.State == "completed") SetStatus("Downloaded " + Path.GetFileName(item.Path));
-            else if (item.State == "interrupted") SetStatus("Download failed: " + Path.GetFileName(item.Path));
+            ReleaseParkedTabs();
             SyncUi();
             BroadcastSoon();
         };
         SyncUi();
         BroadcastSoon();
+    }
+
+    // ---- downloads: resume, retry, cancel; tabs kept alive for them ----
+
+    /// <summary>The engine's handle on each download started this session, and the tab it belongs to.</summary>
+    private readonly Dictionary<int, (CoreWebView2DownloadOperation Op, BrowserTab Tab)> _downloadOps = new();
+    /// <summary>Tabs closed while downloading: out of sight, engine kept until the download ends.</summary>
+    private readonly List<BrowserTab> _parked = new();
+    private bool _closeConfirmed, _engineStopped;
+
+    private void ReleaseParkedTabs()
+    {
+        foreach (var tab in _parked.ToArray())
+        {
+            if (tab.KeepsDownloadsAlive) continue;
+            _parked.Remove(tab);
+            BeginInvoke(() => { _content.Controls.Remove(tab.View); tab.Dispose(); });
+        }
+    }
+
+    private int RunningDownloads => _store.Downloads.Count(d => d.State == "inprogress");
+
+    /// <summary>Before White Tide closes or restarts: true if nothing is downloading, or the person says go ahead.</summary>
+    private bool ConfirmStopDownloads(string action)
+    {
+        int n = RunningDownloads;
+        if (n == 0 || _engineStopped) return true;
+        var first = _store.Downloads.First(d => d.State == "inprogress");
+        string what = n == 1
+            ? $"\"{Path.GetFileName(first.Path)}\" is still downloading ({FormatSize(first.Received)}{(first.Total > 0 ? " of " + FormatSize(first.Total) : "")})."
+            : $"{n} files are still downloading.";
+        return MessageBox.Show(this, $"{what}\n\n{action} will stop {(n == 1 ? "it" : "them")}, and {(n == 1 ? "it" : "they")} will have to start over.\n\n{action} anyway?",
+            "White Tide", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    private void ConfirmClose(FormClosingEventArgs e)
+    {
+        // Ask for any close (the X, Alt+F4, the taskbar, another program's close message), but never hold up Windows shutting down.
+        bool canAsk = e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing);
+        if (!_closeConfirmed && canAsk && !ConfirmStopDownloads("Closing White Tide"))
+        {
+            e.Cancel = true;
+            return;
+        }
+        Cleanup();
+    }
+
+    private void DownloadAction(string type, int id)
+    {
+        var d = _store.Downloads.FirstOrDefault(x => x.Id == id);
+        if (d == null) return;
+        _downloadOps.TryGetValue(id, out var entry);
+        var op = entry.Op;
+        try
+        {
+            switch (type)
+            {
+                case "cancelDownload":
+                    if (op != null && d.State != "completed") op.Cancel();
+                    break;
+                case "pauseDownload":
+                    if (op != null && d.State == "inprogress") op.Pause();
+                    break;
+                case "resumeDownload":
+                    if (op != null && op.CanResume)
+                    {
+                        op.Resume();
+                        CrashLog.Write($"Download resumed: {Path.GetFileName(d.Path)}");
+                        break;
+                    }
+                    goto case "retryDownload";
+                case "retryDownload":
+                    if (!d.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) { SetStatus("That download can't be retried. Download it again from the site."); break; }
+                    CrashLog.Write($"Download retried from the start: {Path.GetFileName(d.Path)} from {CrashLog.Site(d.Url)}");
+                    if (op != null) { entry.Tab.ForgetDownload(op); _downloadOps.Remove(id); }
+                    _store.Downloads.Remove(d);
+                    _store.MarkDirty("downloads");
+                    _ = RetryDownloadAsync(d.Url);
+                    ReleaseParkedTabs();
+                    break;
+            }
+        }
+        catch (Exception ex) { SetStatus("Couldn't change that download: " + ex.Message); }
+        BroadcastSoon();
+    }
+
+    /// <summary>Starts a download again: opens its link in a tab that closes itself once the file is coming.</summary>
+    private async Task RetryDownloadAsync(string url)
+    {
+        SetStatus("Starting the download again...");
+        var back = Current;
+        var tab = await CreateTabAsync(null, _tabs.Count, activate: true);
+        tab.ReturnAfterDownload = back;
+        tab.Navigate(url, S.SearchEngine);
+    }
+
+    public void TabEngineStopped(BrowserTab tab)
+    {
+        if (_engineStopped || IsDisposed) return;
+        _engineStopped = true;
+        // The engine took its downloads with it, and won't report that itself.
+        foreach (var d in _store.Downloads.Where(d => d.State == "inprogress"))
+        {
+            d.State = "interrupted";
+            d.Reason = "The browser engine crashed";
+            d.CanResume = false;
+            CrashLog.Write($"Download stopped: {Path.GetFileName(d.Path)} from {CrashLog.Site(d.Url)} at {FormatSize(d.Received)} of {TotalSize(d.Total)}: engine crashed");
+        }
+        _store.MarkDirty("downloads");
+        SyncUi();
+        BroadcastSoon();
+        BeginInvoke(() =>
+        {
+            var answer = MessageBox.Show(this,
+                "White Tide's browser engine stopped unexpectedly, so pages can't load until White Tide restarts.\n\n" +
+                "The details were saved to White Tide's log (Support page).\n\nRestart White Tide now?",
+                "White Tide", MessageBoxButtons.YesNo, MessageBoxIcon.Error);
+            if (answer == DialogResult.Yes) RestartWhiteTide();
+        });
+    }
+
+    private static string DescribeInterrupt(CoreWebView2DownloadInterruptReason r) => r switch
+    {
+        CoreWebView2DownloadInterruptReason.UserPaused => "Paused",
+        CoreWebView2DownloadInterruptReason.UserCanceled => "Cancelled",
+        CoreWebView2DownloadInterruptReason.UserShutdown => "Stopped because its tab or White Tide closed",
+        CoreWebView2DownloadInterruptReason.NetworkFailed or CoreWebView2DownloadInterruptReason.NetworkDisconnected
+            => "The internet connection dropped",
+        CoreWebView2DownloadInterruptReason.NetworkTimeout => "The site stopped responding",
+        CoreWebView2DownloadInterruptReason.NetworkServerDown => "The site is down",
+        CoreWebView2DownloadInterruptReason.ServerUnauthorized or CoreWebView2DownloadInterruptReason.ServerForbidden
+            => "The site refused it (the link may have expired)",
+        CoreWebView2DownloadInterruptReason.ServerNoRange => "The site can't continue a download, only restart it",
+        CoreWebView2DownloadInterruptReason.ServerCertificateProblem => "The site's security certificate has a problem",
+        CoreWebView2DownloadInterruptReason.ServerFailed or CoreWebView2DownloadInterruptReason.ServerBadContent or
+        CoreWebView2DownloadInterruptReason.ServerUnexpectedResponse or CoreWebView2DownloadInterruptReason.ServerContentLengthMismatch or
+        CoreWebView2DownloadInterruptReason.ServerCrossOriginRedirect or CoreWebView2DownloadInterruptReason.NetworkInvalidRequest
+            => "The site stopped sending it",
+        CoreWebView2DownloadInterruptReason.FileNoSpace => "Not enough disk space",
+        CoreWebView2DownloadInterruptReason.FileTooLarge => "Too big for that drive (it may be formatted FAT32, which stops at 4 GB)",
+        CoreWebView2DownloadInterruptReason.FileAccessDenied => "Windows wouldn't let it save to that folder",
+        CoreWebView2DownloadInterruptReason.FileNameTooLong => "The file name is too long",
+        CoreWebView2DownloadInterruptReason.FileMalicious or CoreWebView2DownloadInterruptReason.FileBlockedByPolicy or
+        CoreWebView2DownloadInterruptReason.FileSecurityCheckFailed => "Blocked as unsafe",
+        CoreWebView2DownloadInterruptReason.DownloadProcessCrashed => "The browser engine crashed",
+        _ => "Couldn't save the file"
+    };
+
+    private static string TotalSize(long bytes) => bytes > 0 ? FormatSize(bytes) : "unknown size";
+
+    private static string FormatSize(long bytes)
+    {
+        if (bytes <= 0) return "0 B";
+        string[] u = { "B", "KB", "MB", "GB", "TB" };
+        double v = bytes; int i = 0;
+        while (v >= 1024 && i < u.Length - 1) { v /= 1024; i++; }
+        return $"{v:0.#} {u[i]}";
     }
 
     // =====================================================================
@@ -641,7 +843,7 @@ public sealed class MainForm : Form, ITabHost
         version = Updater.CurrentVersion,
         settings = S,
         defaultUpdateFeed = Updater.DefaultFeed,
-        support = new { key = SupportKey, windows = WindowsVersionText },
+        support = new { key = SupportKey, windows = WindowsVersionText, log = CrashLog.Tail() },
         favorites = _store.Favorites,
         bookmarks = _store.Bookmarks,
         history = _store.History.Take(400),
@@ -747,9 +949,29 @@ public sealed class MainForm : Form, ITabHost
                 return;
             }
             case "clearDownloads":
+                foreach (var d in _store.Downloads.Where(d => d.State != "inprogress"))
+                    if (_downloadOps.Remove(d.Id, out var gone)) gone.Tab.ForgetDownload(gone.Op);
                 _store.Downloads.RemoveAll(d => d.State != "inprogress");
                 _store.MarkDirty("downloads");
+                ReleaseParkedTabs();
                 break;
+
+            case "cancelDownload":
+            case "pauseDownload":
+            case "resumeDownload":
+            case "retryDownload":
+                if (msg.TryGetProperty("id", out var dlEl) && dlEl.TryGetInt32(out var dlId)) DownloadAction(Str("type"), dlId);
+                return;
+
+            case "openLogFolder":
+                try
+                {
+                    Directory.CreateDirectory(CrashLog.Folder);
+                    if (File.Exists(CrashLog.FilePath)) Process.Start("explorer.exe", $"/select,\"{CrashLog.FilePath}\"");
+                    else Process.Start("explorer.exe", $"\"{CrashLog.Folder}\"");
+                }
+                catch (Exception ex) { SetStatus("Couldn't open the log folder: " + ex.Message); }
+                return;
 
             case "checkUpdate":
                 await CheckForUpdatesAsync(manual: true);
@@ -945,6 +1167,8 @@ public sealed class MainForm : Form, ITabHost
     /// <summary>Restarts White Tide (used to finish a password import while the engine is closed).</summary>
     private void RestartWhiteTide()
     {
+        if (!ConfirmStopDownloads("Restarting White Tide")) return;
+        _closeConfirmed = true;
         try
         {
             Process.Start(new ProcessStartInfo
@@ -955,7 +1179,7 @@ public sealed class MainForm : Form, ITabHost
             });
             Close();
         }
-        catch (Exception ex) { SetStatus("Couldn't restart: " + ex.Message); }
+        catch (Exception ex) { _closeConfirmed = false; SetStatus("Couldn't restart: " + ex.Message); }
     }
 
     // =====================================================================
@@ -1133,6 +1357,8 @@ public sealed class MainForm : Form, ITabHost
                      "\n\nWhite Tide will restart. Your tabs will reopen on the start page.";
         if (MessageBox.Show(this, prompt, "White Tide update", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
             return;
+        if (!ConfirmStopDownloads("Updating White Tide")) return;
+        _closeConfirmed = true;
 
         _updateBusy = true;
         _updateStatus = "installing";
@@ -1156,6 +1382,7 @@ public sealed class MainForm : Form, ITabHost
         }
         catch (Exception ex)
         {
+            _closeConfirmed = false;
             _updateBusy = false;
             _updateStatus = "error";
             _updateMessage = "Update failed: " + ex.Message;
@@ -1389,8 +1616,10 @@ public sealed class MainForm : Form, ITabHost
         _memTimer.Stop();
         _suspendTimer.Stop();
         _store.Flush();
-        foreach (var tab in _tabs.ToArray())
+        foreach (var tab in _tabs.Concat(_parked).ToArray())
             try { tab.Dispose(); } catch { }
         _tabs.Clear();
+        _parked.Clear();
+        CrashLog.Write("Closed normally");
     }
 }

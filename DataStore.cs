@@ -46,6 +46,10 @@ public sealed class DownloadItem
     public long Total { get; set; }
     /// <summary>inprogress | completed | interrupted</summary>
     public string State { get; set; } = "inprogress";
+    /// <summary>Why an interrupted download stopped, in words (empty otherwise).</summary>
+    public string Reason { get; set; } = "";
+    /// <summary>It can carry on from where it stopped (only while White Tide stays open).</summary>
+    public bool CanResume { get; set; }
     public DateTime Started { get; set; } = DateTime.Now;
 }
 
@@ -85,7 +89,13 @@ public sealed class DataStore
         History = Load("history", new List<HistoryItem>());
         Downloads = Load("downloads", new List<DownloadItem>());
         // Anything still "in progress" from a previous run was cut off.
-        foreach (var d in Downloads.Where(d => d.State == "inprogress")) d.State = "interrupted";
+        foreach (var d in Downloads.Where(d => d.State == "inprogress"))
+        {
+            d.State = "interrupted";
+            d.Reason = "White Tide closed before it finished";
+        }
+        // The engine can only resume a download in the session that started it.
+        foreach (var d in Downloads) d.CanResume = false;
         _saveTimer.Tick += (_, _) => Flush();
     }
 

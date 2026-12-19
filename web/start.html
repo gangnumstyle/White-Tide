@@ -505,6 +505,8 @@
               placeholder="What were you doing, what happened, and what did you expect to happen?"></textarea></label>
             <input type="checkbox" id="supBot" tabindex="-1" autocomplete="off" style="display:none">
             <label class="chk"><input type="checkbox" id="supInfo" checked> Include <span id="supInfoText">version info</span></label>
+            <label class="chk"><input type="checkbox" id="supLog" checked> Include White Tide's error log (crashes and failed downloads, with site names only) ·
+              <a href="#" id="supLogOpen">open log folder</a></label>
             <div class="supacts"><span id="supStatus"></span><button class="btn primary" type="submit" id="supSend">Send</button></div>
           </form>
         </div>
@@ -820,17 +822,25 @@
     if (!state.downloads.length) { box.append(empty('No downloads', 'Files you download will be listed here.')); return; }
     for (const d of state.downloads) {
       const pct = d.total > 0 ? Math.min(100, Math.round(d.received * 100 / d.total)) : 0;
+      const got = d.received > 0 ? ' · got ' + fmtBytes(d.received) + (d.total ? ' of ' + fmtBytes(d.total) : '') : '';
+      const paused = d.state === 'interrupted' && d.reason === 'Paused' && d.canResume;
       const status = d.state === 'completed' ? fmtBytes(d.total || d.received) + ' · ' + hostOf(d.url)
-                   : d.state === 'interrupted' ? 'Failed or cancelled · ' + hostOf(d.url)
+                   : d.state === 'interrupted' ? (d.reason || 'Failed or cancelled') + got + ' · ' + hostOf(d.url)
                    : 'Downloading… ' + fmtBytes(d.received) + (d.total ? ' of ' + fmtBytes(d.total) : '');
       const main = el('div', { class: 'main-col' },
         el('div', { class: 'title' }, fileName(d.path) || d.url),
         el('div', { class: 'sub' }, status),
-        d.state === 'inprogress' ? el('div', { class: 'bar' }, el('i', { style: 'width:' + pct + '%' })) : null);
+        d.state === 'inprogress' || paused ? el('div', { class: 'bar' }, el('i', { style: 'width:' + pct + '%' })) : null);
       const acts = el('div', { class: 'acts' });
+      const act = (label, type, title) => el('button', { class: 'btn', title: title || '', onclick: () => send({ type, id: d.id }) }, label);
       if (d.state === 'completed') {
-        acts.append(el('button', { class: 'btn', onclick: () => send({ type: 'openDownload', id: d.id }) }, 'Open'),
-                    el('button', { class: 'btn', onclick: () => send({ type: 'showDownload', id: d.id }) }, 'Show in folder'));
+        acts.append(act('Open', 'openDownload'), act('Show in folder', 'showDownload'));
+      } else if (d.state === 'inprogress') {
+        acts.append(act('Pause', 'pauseDownload'), act('Cancel', 'cancelDownload'));
+      } else if (d.canResume) {
+        acts.append(act('Resume', 'resumeDownload', 'Carry on from where it stopped'), act('Cancel', 'cancelDownload'));
+      } else if (/^https?:/i.test(d.url)) {
+        acts.append(act('Retry', 'retryDownload', 'Download it again from the start'));
       }
       box.append(el('div', { class: 'row' }, el('div', { class: 'time' }, timeOf(d.started)), main, acts));
     }
@@ -966,6 +976,7 @@
     if (!ready && !supShown) supStatus('Support messages aren\'t set up in this version yet.', false);
     if (ready && supShown === 'Support messages aren\'t set up in this version yet.') supStatus('', true);
   }
+  $('supLogOpen').addEventListener('click', e => { e.preventDefault(); send({ type: 'openLogFolder' }); });
   $('supForm').addEventListener('submit', async e => {
     e.preventDefault();
     if (supSending || !(state.support && state.support.key)) return;
@@ -979,7 +990,8 @@
       from_name: 'White Tide support form',
       name: name || '(not given)',
       email,
-      message: msg + ($('supInfo').checked ? '\n\n---\n' + supInfo() : ''),
+      message: msg + ($('supInfo').checked ? '\n\n---\n' + supInfo() : '') +
+               ($('supLog').checked && state.support.log ? '\n\n--- error log (latest last)\n' + state.support.log : ''),
       botcheck: $('supBot').checked,
     };
     try {
