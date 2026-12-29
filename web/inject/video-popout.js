@@ -1,5 +1,5 @@
 // White Tide: "Pop out" button on videos, like Edge's picture-in-picture button.
-// Point at any video and a small button appears in its top-right corner. Clicking it pops the
+// Point at any video and a small button appears at the top center. Clicking it pops the
 // video into its own always-on-top window and turns its sound on, e.g. Twitch's small muted
 // stream preview during an ad. Clicking it again (or closing the little window) brings it back.
 // Built without innerHTML or <style> tags so sites with strict security rules (Twitch, YouTube)
@@ -93,8 +93,10 @@
     current = v;
     label.textContent = document.pictureInPictureElement === v ? 'Back to tab' : 'Pop out';
     btn.style.display = 'inline-flex';
+    // Top center: players keep their close (X) and menu buttons in the top corners, so the button
+    // must not sit there (it used to cover the X on Twitch's mini player).
     const w = btn.offsetWidth || 90;
-    btn.style.left = Math.max(r.left + 6, r.right - w - 8) + 'px';
+    btn.style.left = Math.round(r.left + (r.width - w) / 2) + 'px';
     btn.style.top = (r.top + 8) + 'px';
   }
 
