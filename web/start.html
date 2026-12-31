@@ -531,6 +531,15 @@
               <input class="field" id="sHome" placeholder="White Tide start page"></div>
           </div>
 
+          <div class="sect" id="set-translate">
+            <h3>Translate</h3>
+            <div class="setting"><div class="lbl">Offer to translate pages in other languages<small>Translations come from Google Translate. A page's text is only sent there when you translate it, or when its language is set to always translate. Use the <span style="white-space:nowrap">文A</span> button in the toolbar to translate any page.</small></div><label class="switch"><input type="checkbox" id="sTrOffer"><span></span></label></div>
+            <div class="setting"><div class="lbl">Translate into</div>
+              <select class="field" id="sTrTo"></select></div>
+            <div class="setting" id="trAlwaysRow"><div class="lbl">Always translate<small>Click a language to stop</small></div><div id="trAlways" style="display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end"></div></div>
+            <div class="setting" id="trNeverRow"><div class="lbl">Never offer to translate<small>Click a language to offer it again</small></div><div id="trNever" style="display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end"></div></div>
+          </div>
+
           <div class="sect" id="set-import">
             <h3>Import from another browser</h3>
             <div class="setting"><div class="lbl">Bring over your stuff<small>Works with Chrome, Edge, Brave, Opera, Vivaldi and Firefox. Cookies are not copied.</small></div>
@@ -884,6 +893,7 @@
     if (![...$('sSleepMin').options].some(o => o.value === mins)) $('sSleepMin').append(el('option', { value: mins }, 'after ' + mins + ' min'));
     $('sSleepMin').value = mins;
     $('uAuto').checked = !!s.checkUpdatesOnStart;
+    renderTranslate(s);
     if (document.activeElement !== $('uFeed')) $('uFeed').value = s.updateFeed || '';
     $('uFeed').placeholder = state.defaultUpdateFeed || 'Folder or https:// address';
 
@@ -897,6 +907,27 @@
     $('uInstall').style.display = u.status === 'available' ? '' : 'none';
     $('uCheck').disabled = u.status === 'checking' || u.status === 'installing';
   }
+  function renderTranslate(s) {
+    const tr = state.translate;
+    $('sTrOffer').checked = s.translateOffer !== false;
+    const sel = $('sTrTo');
+    if (tr && sel.options.length !== tr.languages.length + 1) {
+      const win = tr.languages.find(l => l.code === tr.windows);
+      sel.replaceChildren(el('option', { value: '' }, 'Same as Windows' + (win ? ' (' + win.name + ')' : '')),
+        ...tr.languages.map(l => el('option', { value: l.code }, l.name)));
+    }
+    sel.value = s.translateTo || '';
+    const nameOf = code => (tr && tr.languages.find(l => l.code === code) || {}).name || code;
+    for (const [key, box, row] of [['translateAlways', 'trAlways', 'trAlwaysRow'], ['translateNever', 'trNever', 'trNeverRow']]) {
+      const list = s[key] || [];
+      $(row).style.display = list.length ? '' : 'none';
+      $(box).replaceChildren(...list.map(code => el('button', {
+        class: 'btn', title: 'Remove', onclick: () => set(key, list.filter(c => c !== code))
+      }, nameOf(code) + '  ✕')));
+    }
+  }
+  $('sTrOffer').addEventListener('change', e => set('translateOffer', e.target.checked));
+  $('sTrTo').addEventListener('change', e => set('translateTo', e.target.value));
   $('sEngine').addEventListener('change', e => set('searchEngine', e.target.value));
   $('sHome').addEventListener('change', e => set('homeUrl', e.target.value));
   $('sAds').addEventListener('change', e => set('blockAds', e.target.checked));

@@ -21,6 +21,14 @@ public sealed class AppSettings
     public bool CheckUpdatesOnStart { get; set; } = true;
     /// <summary>The one-time "Make White Tide your default browser?" question has been shown.</summary>
     public bool AskedDefaultBrowser { get; set; }
+    /// <summary>Offer to translate pages written in another language.</summary>
+    public bool TranslateOffer { get; set; } = true;
+    /// <summary>Language pages are translated into (Google's code). Empty = your Windows display language.</summary>
+    public string TranslateTo { get; set; } = "";
+    /// <summary>Languages translated without asking.</summary>
+    public List<string> TranslateAlways { get; set; } = new();
+    /// <summary>Languages never offered for translation.</summary>
+    public List<string> TranslateNever { get; set; } = new();
 }
 
 public sealed class LinkItem

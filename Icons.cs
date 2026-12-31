@@ -5,7 +5,7 @@ namespace LiteBrowser;
 public enum IconKind
 {
     Back, Forward, Reload, Stop, Home, Star, StarFilled, Download, Update, Moon, Menu,
-    Search, Plus, Close, Minimize, Maximize, Restore, History, Speaker, SpeakerMuted
+    Search, Plus, Close, Minimize, Maximize, Restore, History, Speaker, SpeakerMuted, Translate
 }
 
 /// <summary>
@@ -128,6 +128,15 @@ public static class Icons
             case IconKind.Restore:
                 using (var rp = Theme.RoundRect(R(5.5f, 8.5f, 10, 10), 1.5f * s)) g.DrawPath(pen, rp);
                 g.DrawLines(pen, new[] { P(8.5f, 5.5f), P(18.5f, 5.5f), P(18.5f, 15.5f) });
+                break;
+            case IconKind.Translate:
+                // A character-like glyph (a bar with a tick over a cross, like 文) beside a letter A.
+                g.DrawLine(pen, P(2.5f, 6), P(12.5f, 6));
+                g.DrawLine(pen, P(7.5f, 3), P(7.5f, 6));
+                g.DrawLine(pen, P(4.5f, 9), P(11, 17));
+                g.DrawLine(pen, P(10.5f, 9), P(3.5f, 17.5f));
+                g.DrawLines(pen, new[] { P(12.5f, 21), P(16.75f, 10.5f), P(21, 21) });
+                g.DrawLine(pen, P(14.2f, 17.2f), P(19.3f, 17.2f));
                 break;
             case IconKind.Speaker:
             case IconKind.SpeakerMuted:

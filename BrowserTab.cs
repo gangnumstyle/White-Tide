@@ -22,6 +22,8 @@ public interface ITabHost
     void TabInstallExtension(BrowserTab tab, ExtensionStore.Store store, string id);
     /// <summary>The whole browser engine stopped (all tabs are blank until White Tide restarts).</summary>
     void TabEngineStopped(BrowserTab tab);
+    /// <summary>A message from the page translator (web/inject/translate.js): "tr-page", "tr-req", ...</summary>
+    void TabTranslateMessage(BrowserTab tab, System.Text.Json.JsonElement msg);
 }
 
 /// <summary>
@@ -163,7 +165,7 @@ public sealed class BrowserTab : IDisposable
         core.SetVirtualHostNameToFolderMapping(HomeHost, Path.Combine(AppContext.BaseDirectory, "web"),
             CoreWebView2HostResourceAccessKind.DenyCors);
         if (IsMuted) core.IsMuted = true; // a muted tab stays muted after waking from sleep
-        foreach (var script in new[] { PopoutScript, StoreScript })
+        foreach (var script in new[] { PopoutScript, StoreScript, TranslateScript })
             if (script != null)
                 try { await core.AddScriptToExecuteOnDocumentCreatedAsync(script); } catch { }
         WireEvents(webView);
@@ -208,6 +210,7 @@ public sealed class BrowserTab : IDisposable
             // like every other browser (pages that don't set a background expect white).
             try { webView.DefaultBackgroundColor = IsHomeUrl(e.Uri) ? Theme.Field : Color.White; } catch { }
             IsLoading = true;
+            PageLanguage = ""; IsTranslated = false; // a new page (this event is for the main page only)
             Trace($"nav start {e.Uri}");
             _host.TabChanged(this);
         };
@@ -289,6 +292,18 @@ public sealed class BrowserTab : IDisposable
             // the page's own address, never from the message.
             else if (e.WebMessageAsJson == "{\"wt\":\"store-install\"}" && ExtensionStore.ParseStorePage(e.Source) is { } item)
                 _host.TabInstallExtension(this, item.store, item.id);
+            // ...and the page translator (web/inject/translate.js).
+            else if (e.WebMessageAsJson.StartsWith("{\"wt\":\"tr-", StringComparison.Ordinal) && e.WebMessageAsJson.Length < 200_000 &&
+                     e.Source.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
+                    if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+                        _host.TabTranslateMessage(this, doc.RootElement.Clone());
+                }
+                catch { }
+            }
         };
 
         core.DownloadStarting += (_, e) =>
@@ -489,11 +504,28 @@ public sealed class BrowserTab : IDisposable
     }
 
     // Scripts added to every page (each returns at once where it has nothing to do):
-    // "Pop out" button on videos (web/inject/video-popout.js) and the "Add to White Tide" button on
-    // extension store pages (web/inject/store-install.js).
-    private static string? _popoutScript, _storeScript;
+    // "Pop out" button on videos (web/inject/video-popout.js), the "Add to White Tide" button on
+    // extension store pages (web/inject/store-install.js) and the page translator (web/inject/translate.js).
+    private static string? _popoutScript, _storeScript, _translateScript;
     private static string? PopoutScript => _popoutScript ??= ReadInjectScript("video-popout.js");
     private static string? StoreScript => _storeScript ??= ReadInjectScript("store-install.js");
+    private static string? TranslateScript => _translateScript ??= ReadInjectScript("translate.js");
+
+    // ---- translation (see Translator.cs and web/inject/translate.js) ----
+    /// <summary>The language the current page is in, as far as its script could tell ("" = not known).</summary>
+    public string PageLanguage { get; set; } = "";
+    /// <summary>The current page is showing a translation.</summary>
+    public bool IsTranslated { get; set; }
+    /// <summary>
+    /// After you translate a page, later pages in the same language in this tab are translated too
+    /// (like other browsers), until you press "Show original". "" = none.
+    /// </summary>
+    public string KeepTranslatingFrom { get; set; } = "";
+    /// <summary>Translation requests from this tab still waiting for an answer.</summary>
+    public int TranslateRequestsInFlight { get; set; }
+
+    public void PostTranslateCommand(object command) =>
+        PostJson(System.Text.Json.JsonSerializer.Serialize(command));
 
     private static string? ReadInjectScript(string name)
     {

@@ -5,13 +5,13 @@ using Microsoft.Web.WebView2.Core;
 
 namespace LiteBrowser;
 
-public sealed class MainForm : Form, ITabHost
+public sealed partial class MainForm : Form, ITabHost
 {
     // ---- UI ----
     private readonly TabStrip _strip;
     private readonly Panel _toolbar;
     private readonly IconButton _btnBack, _btnForward, _btnReload, _btnHome;
-    private readonly IconButton _btnStar, _btnDownloads, _btnUpdate, _btnSuspend, _btnMenu;
+    private readonly IconButton _btnTranslate, _btnStar, _btnDownloads, _btnUpdate, _btnSuspend, _btnMenu;
     private readonly AddressBar _address;
     private readonly Panel _content;
     private readonly Panel _statusBar;
@@ -77,6 +77,7 @@ public sealed class MainForm : Form, ITabHost
         _btnReload = new IconButton(IconKind.Reload, "Reload (F5)");
         _btnHome = new IconButton(IconKind.Home, "Home (Alt+Home)");
         _address = new AddressBar();
+        _btnTranslate = new IconButton(IconKind.Translate, "Translate this page");
         _btnStar = new IconButton(IconKind.Star, "Bookmark this page (Ctrl+D)");
         _btnDownloads = new IconButton(IconKind.Download, "Downloads (Ctrl+J)");
         _btnUpdate = new IconButton(IconKind.Update, "Check for updates");
@@ -85,7 +86,7 @@ public sealed class MainForm : Form, ITabHost
         _toolbar.Controls.AddRange(new Control[]
         {
             _btnBack, _btnForward, _btnReload, _btnHome, _address,
-            _btnStar, _btnDownloads, _btnUpdate, _btnSuspend, _btnMenu
+            _btnTranslate, _btnStar, _btnDownloads, _btnUpdate, _btnSuspend, _btnMenu
         });
         _toolbar.Resize += (_, _) => LayoutToolbar();
         _toolbar.Paint += (_, e) =>
@@ -120,6 +121,7 @@ public sealed class MainForm : Form, ITabHost
         _btnForward.Click += (_, _) => Current?.GoForward();
         _btnReload.Click += (_, _) => { if (Current?.IsLoading == true) Current.Stop(); else Current?.Reload(); };
         _btnHome.Click += (_, _) => GoHome();
+        _btnTranslate.Click += (_, _) => TranslateCurrentPage();
         _btnStar.Click += (_, _) => ToggleBookmark();
         _btnDownloads.Click += (_, _) => OpenInternal("downloads");
         _btnUpdate.Click += async (_, _) => await UpdateButtonAsync();
@@ -245,7 +247,7 @@ public sealed class MainForm : Form, ITabHost
         }
         x += (int)(8 * k);
 
-        var right = new[] { _btnStar, _btnDownloads, _btnUpdate, _btnSuspend, _btnMenu };
+        var right = new[] { _btnTranslate, _btnStar, _btnDownloads, _btnUpdate, _btnSuspend, _btnMenu };
         int rx = _toolbar.Width - (int)(8 * k) - right.Length * (bw + gap);
         for (int i = 0; i < right.Length; i++)
             right[i].SetBounds(rx + (int)(8 * k) + i * (bw + gap), y, bw, bh);
@@ -498,6 +500,7 @@ public sealed class MainForm : Form, ITabHost
         _btnStar.Icon = marked ? IconKind.StarFilled : IconKind.Star;
         _btnStar.IconColor = marked ? Theme.Gold : null;
         _btnStar.SetTooltip(marked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)");
+        UpdateTranslateButton(tab, web);
         _btnDownloads.Badge = _store.Downloads.Any(d => d.State == "inprogress");
 
         SetFullscreen(tab.WebView?.CoreWebView2?.ContainsFullScreenElement == true);
@@ -843,6 +846,7 @@ public sealed class MainForm : Form, ITabHost
         version = Updater.CurrentVersion,
         settings = S,
         defaultUpdateFeed = Updater.DefaultFeed,
+        translate = new { languages = TranslateLanguageList(), target = TranslateTarget, windows = Translator.DefaultTarget() },
         support = new { key = SupportKey, windows = WindowsVersionText, log = CrashLog.Tail() },
         favorites = _store.Favorites,
         bookmarks = _store.Bookmarks,
@@ -1059,7 +1063,9 @@ public sealed class MainForm : Form, ITabHost
                 break;
             case "updateFeed": S.UpdateFeed = Str().Trim(); _pendingUpdate = null; _updateStatus = "idle"; UpdateUpdateButton(); break;
             case "checkUpdatesOnStart": S.CheckUpdatesOnStart = B(); break;
-            default: return;
+            default:
+                if (!ApplyTranslateSetting(key, value)) return;
+                break;
         }
         _store.MarkDirty("settings");
     }
@@ -1419,6 +1425,8 @@ public sealed class MainForm : Form, ITabHost
         menu.Items.Add(Item("History", () => OpenInternal("history"), "Ctrl+H"));
         menu.Items.Add(Item("Downloads", () => OpenInternal("downloads"), "Ctrl+J"));
         menu.Items.Add(Item("Extensions", () => OpenInternal("extensions")));
+        if (Current is { IsHome: false } t && t.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            menu.Items.Add(Item(t.IsTranslated ? "Show original (untranslated)" : "Translate page", TranslateCurrentPage));
         menu.Items.Add(Item("Settings", () => OpenInternal("settings")));
         menu.Items.Add(Item("Import from another browser...", () => OpenInternal("settings/import")));
         menu.Items.Add(new ToolStripSeparator());
